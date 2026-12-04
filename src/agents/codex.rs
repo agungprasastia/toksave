@@ -201,11 +201,16 @@ impl Agent for CodexAgent {
             }
             ToolId::ContextMode => {
                 let doc = read_toml_file(&p.config).ok()?;
-                Some(crate::util::mcp::toml_tool_healthy(
-                    &doc,
-                    crate::registry::AgentId::Codex,
-                    ToolId::ContextMode,
-                ))
+                Some(
+                    crate::util::mcp::toml_tool_healthy(
+                        &doc,
+                        crate::registry::AgentId::Codex,
+                        ToolId::ContextMode,
+                    )
+                    // Native v2 wiring (#56): `context-mode setup --agents codex`
+                    // writes `node <...>/server.mjs --agent codex` directly.
+                    || crate::util::mcp::toml_context_mode_native_healthy(&doc),
+                )
             }
             ToolId::Caveman => Some(has_owner("codex", "caveman")),
             ToolId::Rtk => {

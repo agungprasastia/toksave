@@ -65,7 +65,18 @@ fn mcp_file_has(path: &Path, tool: &str) -> bool {
         "context-mode" => ToolId::ContextMode,
         _ => return false,
     };
-    crate::util::mcp::json_tool_healthy(&cfg, "mcpServers", crate::registry::AgentId::Warp, tool_id)
+    if crate::util::mcp::json_tool_healthy(
+        &cfg,
+        "mcpServers",
+        crate::registry::AgentId::Warp,
+        tool_id,
+    ) {
+        return true;
+    }
+    // Native v2 wiring (#56): `context-mode server ...` written without
+    // toksave's proxy.
+    tool_id == ToolId::ContextMode
+        && crate::util::mcp::json_context_mode_native_healthy(&cfg, "mcpServers")
 }
 
 fn mcp_has_all(tool: &str) -> bool {
@@ -213,7 +224,7 @@ impl Agent for WarpAgent {
                     "context-mode",
                     serde_json::json!({
                         "command": toksave_abs(),
-                        "args": ["runmcp", "--agent", "warp", "context-mode"]
+                        "args": ["runmcp", "--agent", "warp", "context-mode", "server", "--agent", "warp"]
                     }),
                 )?;
                 write_owner("warp", "context-mode")?;

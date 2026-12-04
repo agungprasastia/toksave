@@ -87,7 +87,7 @@ impl Agent for AntigravityAgent {
                     let servers = get_or_create_object(&mut cfg, "mcpServers");
                     servers["context-mode"] = serde_json::json!({
                         "command": toksave_abs(),
-                        "args": ["runmcp", "--agent", "antigravity", "context-mode"],
+                        "args": ["runmcp", "--agent", "antigravity", "context-mode", "server", "--agent", "antigravity"],
                         "trust": true
                     });
                     write_json_file(&mcp_file, &cfg)?;
@@ -206,6 +206,9 @@ impl Agent for AntigravityAgent {
                         crate::registry::AgentId::Antigravity,
                         ToolId::ContextMode,
                     )
+                    // Native v2 wiring (#56): `context-mode server ...`
+                    // written without toksave's proxy.
+                    || crate::util::mcp::json_context_mode_native_healthy(c, "mcpServers")
                 }))
             }
             ToolId::Caveman => Some(has_owner("antigravity", "caveman")),

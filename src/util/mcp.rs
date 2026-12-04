@@ -12,7 +12,43 @@ use serde_json::Value;
 use toml_edit::DocumentMut;
 
 const CODEGRAPH_ARGS: &[&str] = &["runmcp", "codegraph", "serve", "--mcp"];
-const CONTEXT_MODE_ARGS: &[&str] = &["runmcp", "context-mode"];
+
+/// Expected `runmcp` argv for a toksave-managed context-mode entry (v2):
+/// `toksave runmcp --agent <id> context-mode server --agent <id>`.
+/// context-mode 2.x no longer serves MCP from a bare invocation — it prints
+/// CLI usage and exits — so the `server` subcommand (alias `mcp`) is
+/// required, with `--agent <id>` selecting the agent the server adapts to.
+/// The runmcp-level `--agent` is stripped by `parse_agent_flag`; the second
+/// one is passed through to the child (see `runmcp::parse_agent_flag`).
+///
+/// The `<id>` is the agent's plain id, not `registry::AgentInfo::cli_bin`
+/// (Antigravity's CLI binary is `agy`, Cursor's is `agent`).
+fn context_mode_agent_id(agent: AgentId) -> &'static str {
+    match agent {
+        AgentId::Claude => "claude",
+        AgentId::Copilot => "copilot",
+        AgentId::Opencode => "opencode",
+        AgentId::Cursor => "cursor",
+        AgentId::Warp => "warp",
+        AgentId::Droid => "droid",
+        AgentId::Devin => "devin",
+        AgentId::Antigravity => "antigravity",
+        AgentId::Codex => "codex",
+    }
+}
+
+fn context_mode_args(agent: AgentId) -> [&'static str; 7] {
+    let id = context_mode_agent_id(agent);
+    [
+        "runmcp",
+        "--agent",
+        id,
+        "context-mode",
+        "server",
+        "--agent",
+        id,
+    ]
+}
 
 pub fn mcp_server_name(tool: ToolId) -> Option<&'static str> {
     match tool {
@@ -23,39 +59,45 @@ pub fn mcp_server_name(tool: ToolId) -> Option<&'static str> {
 }
 
 /// Expected `args` (or OpenCode command-array tail) for a toksave-managed MCP entry.
-pub fn expected_runmcp_args(agent: AgentId, tool: ToolId) -> Option<&'static [&'static str]> {
+pub fn expected_runmcp_args(agent: AgentId, tool: ToolId) -> Option<Vec<&'static str>> {
     match (agent, tool) {
         (AgentId::Claude | AgentId::Copilot | AgentId::Opencode, ToolId::Codegraph) => {
-            Some(CODEGRAPH_ARGS)
+            Some(CODEGRAPH_ARGS.to_vec())
         }
-        (AgentId::Claude | AgentId::Copilot | AgentId::Opencode, ToolId::ContextMode) => {
-            Some(CONTEXT_MODE_ARGS)
-        }
-        (AgentId::Cursor, ToolId::Codegraph) => {
-            Some(&["runmcp", "--agent", "cursor", "codegraph", "serve", "--mcp"])
-        }
-        (AgentId::Cursor, ToolId::ContextMode) => {
-            Some(&["runmcp", "--agent", "cursor", "context-mode"])
-        }
-        (AgentId::Warp, ToolId::Codegraph) => {
-            Some(&["runmcp", "--agent", "warp", "codegraph", "serve", "--mcp"])
-        }
-        (AgentId::Warp, ToolId::ContextMode) => {
-            Some(&["runmcp", "--agent", "warp", "context-mode"])
-        }
-        (AgentId::Droid, ToolId::Codegraph) => {
-            Some(&["runmcp", "--agent", "droid", "codegraph", "serve", "--mcp"])
-        }
-        (AgentId::Droid, ToolId::ContextMode) => {
-            Some(&["runmcp", "--agent", "droid", "context-mode"])
-        }
-        (AgentId::Devin, ToolId::Codegraph) => {
-            Some(&["runmcp", "--agent", "devin", "codegraph", "serve", "--mcp"])
-        }
-        (AgentId::Devin, ToolId::ContextMode) => {
-            Some(&["runmcp", "--agent", "devin", "context-mode"])
-        }
-        (AgentId::Antigravity, ToolId::Codegraph) => Some(&[
+        (_, ToolId::ContextMode) => Some(context_mode_args(agent).to_vec()),
+        (AgentId::Cursor, ToolId::Codegraph) => Some(vec![
+            "runmcp",
+            "--agent",
+            "cursor",
+            "codegraph",
+            "serve",
+            "--mcp",
+        ]),
+        (AgentId::Warp, ToolId::Codegraph) => Some(vec![
+            "runmcp",
+            "--agent",
+            "warp",
+            "codegraph",
+            "serve",
+            "--mcp",
+        ]),
+        (AgentId::Droid, ToolId::Codegraph) => Some(vec![
+            "runmcp",
+            "--agent",
+            "droid",
+            "codegraph",
+            "serve",
+            "--mcp",
+        ]),
+        (AgentId::Devin, ToolId::Codegraph) => Some(vec![
+            "runmcp",
+            "--agent",
+            "devin",
+            "codegraph",
+            "serve",
+            "--mcp",
+        ]),
+        (AgentId::Antigravity, ToolId::Codegraph) => Some(vec![
             "runmcp",
             "--agent",
             "antigravity",
@@ -63,15 +105,14 @@ pub fn expected_runmcp_args(agent: AgentId, tool: ToolId) -> Option<&'static [&'
             "serve",
             "--mcp",
         ]),
-        (AgentId::Antigravity, ToolId::ContextMode) => {
-            Some(&["runmcp", "--agent", "antigravity", "context-mode"])
-        }
-        (AgentId::Codex, ToolId::Codegraph) => {
-            Some(&["runmcp", "--agent", "codex", "codegraph", "serve", "--mcp"])
-        }
-        (AgentId::Codex, ToolId::ContextMode) => {
-            Some(&["runmcp", "--agent", "codex", "context-mode"])
-        }
+        (AgentId::Codex, ToolId::Codegraph) => Some(vec![
+            "runmcp",
+            "--agent",
+            "codex",
+            "codegraph",
+            "serve",
+            "--mcp",
+        ]),
         _ => None,
     }
 }
@@ -122,7 +163,7 @@ pub fn json_tool_healthy(cfg: &Value, servers_key: &str, agent: AgentId, tool: T
     };
     cfg.get(servers_key)
         .and_then(|m| m.get(name))
-        .is_some_and(|entry| json_entry_healthy(entry, expected))
+        .is_some_and(|entry| json_entry_healthy(entry, &expected))
 }
 
 pub fn toml_tool_healthy(doc: &DocumentMut, agent: AgentId, tool: ToolId) -> bool {
@@ -149,7 +190,107 @@ pub fn toml_tool_healthy(doc: &DocumentMut, agent: AgentId, tool: ToolId) -> boo
         .and_then(|a| a.as_array())
         .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
         .unwrap_or_default();
-    args.as_slice() == expected
+    args.as_slice() == expected.as_slice()
+}
+
+/// Split an MCP entry into (command, args), accepting both the string
+/// `command` + `args` array form and the argv-array `command` form.
+pub fn mcp_entry_command_args(entry: &Value) -> Option<(String, Vec<String>)> {
+    if let Some(arr) = entry.get("command").and_then(|c| c.as_array()) {
+        let parts: Vec<&str> = arr.iter().filter_map(|v| v.as_str()).collect();
+        let first = parts.first()?;
+        return Some((
+            (*first).to_string(),
+            parts[1..].iter().map(|s| (*s).to_string()).collect(),
+        ));
+    }
+    let cmd = entry.get("command")?.as_str()?.to_string();
+    let args: Vec<String> = entry
+        .get("args")
+        .and_then(|a| a.as_array())
+        .map(|a| {
+            a.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    Some((cmd, args))
+}
+
+fn command_basename(command: &str) -> String {
+    let base = command.replace('\\', "/");
+    base.rsplit('/').next().unwrap_or(&base).to_lowercase()
+}
+
+/// True when a (command, args) pair launches context-mode v2's MCP server
+/// directly, without toksave's runmcp proxy — i.e. the wiring
+/// `context-mode setup` writes itself, or an equivalent hand-written entry:
+/// - `context-mode server --agent <id>` (or the `mcp` alias), or
+/// - `node <...>/server.mjs --agent <id>` (what `setup --agents codex`
+///   writes into `~/.codex/config.toml`), or a bare `<...>/server.mjs`.
+///
+/// A bare `context-mode` with no subcommand is NOT native wiring: in v2 it
+/// prints CLI usage and exits instead of serving MCP.
+pub fn is_native_context_mode_launch(command: &str, args: &[String]) -> bool {
+    if command_is_current_toksave(command) {
+        return false;
+    }
+    let mut tokens: Vec<String> = vec![command.to_string()];
+    tokens.extend(args.iter().cloned());
+    // `node /path/to/server.mjs --agent <id>` (or server.mjs as the command).
+    if tokens
+        .iter()
+        .any(|t| t.replace('\\', "/").ends_with("server.mjs"))
+    {
+        return true;
+    }
+    // `<context-mode> server ...` / `<context-mode> mcp ...`, including
+    // behind `npx -y context-mode server ...`.
+    for (i, token) in tokens.iter().enumerate() {
+        let base = command_basename(token);
+        if (base == "context-mode" || base == "context-mode.exe" || base == "context-mode.cmd")
+            && let Some(next) = tokens.get(i + 1)
+            && (next == "server" || next == "mcp")
+        {
+            return true;
+        }
+    }
+    false
+}
+
+/// True when a JSON MCP config holds a native (non-toksave) context-mode v2
+/// server entry under `servers_key` / `context-mode`.
+pub fn json_context_mode_native_healthy(cfg: &Value, servers_key: &str) -> bool {
+    cfg.get(servers_key)
+        .and_then(|m| m.get("context-mode"))
+        .and_then(mcp_entry_command_args)
+        .is_some_and(|(cmd, args)| is_native_context_mode_launch(&cmd, &args))
+}
+
+/// True when a Codex-style TOML config holds a native context-mode v2 entry
+/// under `[mcp_servers.context-mode]`.
+pub fn toml_context_mode_native_healthy(doc: &DocumentMut) -> bool {
+    let Some(server) = doc
+        .get("mcp_servers")
+        .and_then(|s| s.as_table_like())
+        .and_then(|t| t.get("context-mode"))
+        .and_then(|s| s.as_table_like())
+    else {
+        return false;
+    };
+    let Some(cmd) = server.get("command").and_then(|c| c.as_str()) else {
+        return false;
+    };
+    let args: Vec<String> = server
+        .get("args")
+        .and_then(|a| a.as_array())
+        .map(|arr| {
+            arr.iter()
+                .filter_map(|v| v.as_str().map(String::from))
+                .collect()
+        })
+        .unwrap_or_default();
+    is_native_context_mode_launch(cmd, &args)
 }
 
 #[cfg(test)]
@@ -199,5 +340,123 @@ mod tests {
             &format!("{} rtk-hook claude", toksave_abs()),
             "claude"
         ));
+    }
+
+    #[test]
+    fn context_mode_expected_args_use_v2_server_subcommand() {
+        // Regression test for #56: bare `context-mode` prints CLI usage and
+        // exits in v2 instead of serving MCP.
+        for agent in [
+            AgentId::Claude,
+            AgentId::Copilot,
+            AgentId::Opencode,
+            AgentId::Cursor,
+            AgentId::Warp,
+            AgentId::Droid,
+            AgentId::Devin,
+            AgentId::Antigravity,
+            AgentId::Codex,
+        ] {
+            let args = expected_runmcp_args(agent, ToolId::ContextMode)
+                .expect("context-mode args for every agent");
+            assert_eq!(args[0], "runmcp");
+            assert!(
+                args.contains(&"server"),
+                "{agent:?} args lack `server`: {args:?}"
+            );
+            let pos = args.iter().position(|a| *a == "context-mode").unwrap();
+            assert_eq!(args[pos + 1], "server", "{agent:?} args: {args:?}");
+        }
+    }
+
+    #[test]
+    fn native_context_mode_launch_forms() {
+        // `context-mode server --agent <id>` (the v2 form from #56).
+        assert!(is_native_context_mode_launch(
+            "context-mode",
+            &["server".into(), "--agent".into(), "devin".into()]
+        ));
+        // The `mcp` alias for `server`.
+        assert!(is_native_context_mode_launch(
+            "context-mode",
+            &["mcp".into(), "--agent".into(), "codex".into()]
+        ));
+        // What `context-mode setup --agents codex` writes (verified live
+        // against context-mode 2.2.6): node + server.mjs.
+        assert!(is_native_context_mode_launch(
+            "/usr/bin/node",
+            &[
+                "/usr/lib/node_modules/context-mode/server.mjs".into(),
+                "--agent".into(),
+                "codex".into(),
+            ]
+        ));
+        // server.mjs as the command itself.
+        assert!(is_native_context_mode_launch(
+            "/usr/lib/node_modules/context-mode/server.mjs",
+            &["--agent".into(), "codex".into()]
+        ));
+        // npx form.
+        assert!(is_native_context_mode_launch(
+            "npx",
+            &[
+                "-y".into(),
+                "context-mode".into(),
+                "server".into(),
+                "--agent".into(),
+                "devin".into(),
+            ]
+        ));
+    }
+
+    #[test]
+    fn bare_context_mode_is_not_native_wiring() {
+        // The exact broken form from #56: v2 prints CLI usage and exits.
+        assert!(!is_native_context_mode_launch("context-mode", &[]));
+        assert!(!is_native_context_mode_launch(
+            "context-mode",
+            &["--agent".into(), "devin".into()]
+        ));
+        // Toksave's own runmcp entry is managed wiring, not native wiring.
+        assert!(!is_native_context_mode_launch(
+            &toksave_abs(),
+            &["runmcp".into(), "context-mode".into()]
+        ));
+        // Some other server entirely.
+        assert!(!is_native_context_mode_launch(
+            "codegraph",
+            &["serve".into(), "--mcp".into()]
+        ));
+    }
+
+    #[test]
+    fn json_native_healthy_accepts_setup_written_codex_style_entry() {
+        let cfg = json!({
+            "mcpServers": {
+                "context-mode": {
+                    "command": "/usr/bin/node",
+                    "args": ["/usr/lib/node_modules/context-mode/server.mjs", "--agent", "codex"]
+                }
+            }
+        });
+        assert!(json_context_mode_native_healthy(&cfg, "mcpServers"));
+        let bare = json!({
+            "mcpServers": {
+                "context-mode": { "command": "context-mode", "args": [] }
+            }
+        });
+        assert!(!json_context_mode_native_healthy(&bare, "mcpServers"));
+    }
+
+    #[test]
+    fn toml_native_healthy_accepts_server_mjs_entry() {
+        let mut doc: DocumentMut = "[mcp_servers.context-mode]\ncommand = \"/usr/bin/node\"\nargs = [\"/usr/lib/node_modules/context-mode/server.mjs\", \"--agent\", \"codex\"]\n"
+            .parse()
+            .unwrap();
+        assert!(toml_context_mode_native_healthy(&doc));
+        doc = "[mcp_servers.context-mode]\ncommand = \"context-mode\"\nargs = []\n"
+            .parse()
+            .unwrap();
+        assert!(!toml_context_mode_native_healthy(&doc));
     }
 }

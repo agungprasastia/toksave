@@ -5,6 +5,12 @@ All notable changes to TokSave will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **context-mode v2 incompatibility (#56)**: `toksave runmcp --agent <id> context-mode` launched bare `context-mode`, which in v2 prints CLI usage and exits instead of starting the MCP server. `runmcp` now normalizes the child argv to `context-mode server --agent <id>` on v2 installs, probing the installed version first (cached by exe path + mtime, so the probe runs once) and failing closed — leaving the argv untouched — when the version cannot be established. On v1 installs `runmcp` restores the bare form, stripping a leading `server`/`mcp` token and any `--agent <id>` pair, so a config written for v2 no longer breaks a v1 install. Toksave now writes the `server --agent <id>` form into agent MCP configs. `toksave doctor` no longer reports `missing: Context-Mode` for agents where context-mode v2 was set up natively — the Claude plugin (`context-mode@context-mode`, via `enabledPlugins`) or a native `server` / `server.mjs` MCP entry now counts as wired; a plugin merely present on disk (`installed_plugins.json` / `plugins/cache/`) without an `enabledPlugins` entry does not.
+
 ## [1.3.0] - 2026-09-25
 
 ### Added

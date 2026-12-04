@@ -3,7 +3,7 @@ mod common;
 use common::setup;
 use toksave::registry::{AgentId, ToolId, verify_tool};
 use toksave::util::json::read_json_file;
-use toksave::util::paths::{claude_paths, toksave_abs};
+use toksave::util::paths::{claude_paths, codex_paths, devin_paths, toksave_abs, write_file};
 
 #[tokio::test]
 async fn doctor_offline_runs_cleanly() {
@@ -269,5 +269,164 @@ async fn doctor_fix_removes_stacked_native_claude_rtk_hook() {
     assert!(
         commands.iter().all(|c| !c.contains("rtk hook claude")),
         "native `rtk hook claude` must be removed, got {commands:?}"
+    );
+}
+
+// ---- #56: doctor must not flag native context-mode v2 wiring ----
+
+#[test]
+fn doctor_codex_native_server_mjs_wiring_is_not_missing() {
+    let _env = setup();
+    // Exactly what `context-mode setup --agents codex` writes (verified live
+    // against context-mode 2.2.6).
+    let p = codex_paths();
+    std::fs::create_dir_all(&p.dir).unwrap();
+    write_file(
+        &p.config,
+        "[mcp_servers.context-mode]\ncommand = \"/usr/bin/node\"\nargs = [\"/usr/lib/node_modules/context-mode/server.mjs\", \"--agent\", \"codex\"]\n",
+    )
+    .unwrap();
+    assert_eq!(
+        verify_tool(AgentId::Codex, ToolId::ContextMode),
+        Some(true),
+        "native v2 server.mjs wiring must count as wired"
+    );
+}
+
+#[test]
+fn doctor_claude_plugin_wiring_is_not_missing() {
+    let _env = setup();
+    // The Claude plugin install: `claude plugin install context-mode@context-mode`
+    // records the plugin id in `enabledPlugins` in ~/.claude/settings.json.
+    let p = claude_paths();
+    std::fs::create_dir_all(&p.dir).unwrap();
+    write_file(
+        &p.settings,
+        r#"{"enabledPlugins": ["context-mode@context-mode"]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        verify_tool(AgentId::Claude, ToolId::ContextMode),
+        Some(true),
+        "Claude plugin wiring must count as wired"
+    );
+}
+
+#[test]
+fn doctor_claude_plugin_installed_plugins_json_only_is_still_missing() {
+    let _env = setup();
+    // The plugin is recorded in installed_plugins.json but absent from
+    // enabledPlugins, so Claude never loads it: must NOT count as wired.
+    let p = claude_paths();
+    std::fs::create_dir_all(p.dir.join("plugins")).unwrap();
+    write_file(
+        &p.dir.join("plugins").join("installed_plugins.json"),
+        r#"{"plugins": [{"id": "context-mode@context-mode", "version": "2.2.6"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        verify_tool(AgentId::Claude, ToolId::ContextMode),
+        Some(false),
+        "installed_plugins.json alone must NOT count as wired"
+    );
+}
+
+#[test]
+fn doctor_claude_plugin_cache_only_is_still_missing() {
+    let _env = setup();
+    // The plugin files are on disk under plugins/cache/, but the plugin is
+    // absent from enabledPlugins, so Claude never loads it.
+    let p = claude_paths();
+    std::fs::create_dir_all(
+        p.dir
+            .join("plugins")
+            .join("cache")
+            .join("context-mode-marketplace")
+            .join("context-mode")
+            .join("2.2.6"),
+    )
+    .unwrap();
+    assert_eq!(
+        verify_tool(AgentId::Claude, ToolId::ContextMode),
+        Some(false),
+        "plugins/cache/ presence alone must NOT count as wired"
+    );
+}
+
+#[test]
+fn doctor_claude_plugin_cache_plus_enabled_plugins_is_not_missing() {
+    let _env = setup();
+    // Disk presence plus enabledPlugins: the enabled signal is what counts.
+    let p = claude_paths();
+    std::fs::create_dir_all(
+        p.dir
+            .join("plugins")
+            .join("cache")
+            .join("context-mode-marketplace")
+            .join("context-mode")
+            .join("2.2.6"),
+    )
+    .unwrap();
+    write_file(
+        &p.settings,
+        r#"{"enabledPlugins": ["context-mode@context-mode"]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        verify_tool(AgentId::Claude, ToolId::ContextMode),
+        Some(true),
+        "enabledPlugins must count as wired even with cache presence"
+    );
+}
+
+#[test]
+fn doctor_claude_native_server_entry_is_not_missing() {
+    let _env = setup();
+    let p = claude_paths();
+    std::fs::create_dir_all(&p.dir).unwrap();
+    write_file(
+        &p.global_json,
+        r#"{"mcpServers": {"context-mode": {"command": "context-mode", "args": ["server", "--agent", "claude"]}}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        verify_tool(AgentId::Claude, ToolId::ContextMode),
+        Some(true),
+        "native `context-mode server` entry must count as wired"
+    );
+}
+
+#[test]
+fn doctor_devin_native_server_entry_is_not_missing() {
+    let _env = setup();
+    let p = devin_paths();
+    std::fs::create_dir_all(&p.dir).unwrap();
+    write_file(
+        &p.mcp_config,
+        r#"{"mcpServers": {"context-mode": {"command": "context-mode", "args": ["server", "--agent", "devin"]}}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        verify_tool(AgentId::Devin, ToolId::ContextMode),
+        Some(true),
+        "native `context-mode server` entry must count as wired"
+    );
+}
+
+#[test]
+fn doctor_devin_bare_context_mode_entry_is_still_missing() {
+    let _env = setup();
+    // The broken form from #56: bare v2 prints CLI usage and exits.
+    let p = devin_paths();
+    std::fs::create_dir_all(&p.dir).unwrap();
+    write_file(
+        &p.mcp_config,
+        r#"{"mcpServers": {"context-mode": {"command": "context-mode", "args": []}}}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        verify_tool(AgentId::Devin, ToolId::ContextMode),
+        Some(false),
+        "bare context-mode entry must NOT count as wired"
     );
 }
