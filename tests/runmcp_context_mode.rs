@@ -1,10 +1,16 @@
 //! Regression tests for #56: `toksave runmcp --agent <id> context-mode`
 //! must start context-mode 2.x's MCP server, not print its CLI usage.
 //!
-//! A fake `context-mode` shell script stands in for the real binary: it
-//! answers `--version` from `$TOKSTEST_CM_VERSION`, logs every invocation's
-//! argv to `$TOKSTEST_CM_ARGV`, and replies to one JSON-RPC line on stdin
-//! with an `initialize` result, like a stdio MCP server.
+//! A fake `context-mode` stands in for the real binary: it answers
+//! `--version` from `$TOKSTEST_CM_VERSION`, logs every invocation's argv to
+//! `$TOKSTEST_CM_ARGV`, and replies to one JSON-RPC line on stdin with an
+//! `initialize` result, like a stdio MCP server.
+//!
+//! The fake is a POSIX shell script on Unix and a `context-mode.cmd` batch
+//! file on Windows: an extensionless `#!/bin/sh` script cannot be spawned
+//! on Windows (CreateProcess returns error 193, "%1 is not a valid Win32
+//! application"), which failed all three tests in this file on
+//! windows-latest while they passed on ubuntu/macOS.
 
 mod common;
 
@@ -39,10 +45,34 @@ const INITIALIZE: &str = r#"{"jsonrpc":"2.0","id":1,"method":"initialize","param
 
 /// Install a fake `context-mode` on PATH. Returns the argv log path; the
 /// guard restores the env vars it touched when dropped.
+///
+/// On Windows the fake is `context-mode.cmd` (found via PATHEXT by the
+/// same `find_binary` lookup production uses for npm `.cmd` shims); on
+/// Unix it is an executable `context-mode` shell script.
 fn install_fake_context_mode(root: &std::path::Path, version: &str) -> (PathBuf, FakeCmGuard) {
     let fake_bin = root.join("fakebin");
     std::fs::create_dir_all(&fake_bin).unwrap();
+    // On Windows the fake must be a `.cmd` batch file: an extensionless
+    // `#!/bin/sh` script cannot be spawned there (CreateProcess error 193),
+    // so `runmcp` would report "failed to start MCP server" and exit 1.
+    #[cfg(windows)]
+    let script = fake_bin.join("context-mode.cmd");
+    #[cfg(not(windows))]
     let script = fake_bin.join("context-mode");
+    #[cfg(windows)]
+    std::fs::write(
+        &script,
+        "@echo off\r\n\
+         if \"%~1\"==\"\" (echo.>>\"%TOKSTEST_CM_ARGV%\") else (echo %*>>\"%TOKSTEST_CM_ARGV%\")\r\n\
+         if \"%~1\"==\"--version\" (\r\n\
+         echo %TOKSTEST_CM_VERSION%\r\n\
+         exit /b 0\r\n\
+         )\r\n\
+         set /p line=\r\n\
+         echo {\"jsonrpc\":\"2.0\",\"id\":1,\"result\":{\"protocolVersion\":\"2024-11-05\",\"capabilities\":{},\"serverInfo\":{\"name\":\"context-mode\",\"version\":\"2.1.7\"}}}\r\n",
+    )
+    .unwrap();
+    #[cfg(not(windows))]
     std::fs::write(
         &script,
         r#"#!/bin/sh
