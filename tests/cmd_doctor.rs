@@ -313,6 +313,73 @@ fn doctor_claude_plugin_wiring_is_not_missing() {
 }
 
 #[test]
+fn doctor_claude_plugin_installed_plugins_json_only_is_still_missing() {
+    let _env = setup();
+    // The plugin is recorded in installed_plugins.json but absent from
+    // enabledPlugins, so Claude never loads it: must NOT count as wired.
+    let p = claude_paths();
+    std::fs::create_dir_all(p.dir.join("plugins")).unwrap();
+    write_file(
+        &p.dir.join("plugins").join("installed_plugins.json"),
+        r#"{"plugins": [{"id": "context-mode@context-mode", "version": "2.2.6"}]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        verify_tool(AgentId::Claude, ToolId::ContextMode),
+        Some(false),
+        "installed_plugins.json alone must NOT count as wired"
+    );
+}
+
+#[test]
+fn doctor_claude_plugin_cache_only_is_still_missing() {
+    let _env = setup();
+    // The plugin files are on disk under plugins/cache/, but the plugin is
+    // absent from enabledPlugins, so Claude never loads it.
+    let p = claude_paths();
+    std::fs::create_dir_all(
+        p.dir
+            .join("plugins")
+            .join("cache")
+            .join("context-mode-marketplace")
+            .join("context-mode")
+            .join("2.2.6"),
+    )
+    .unwrap();
+    assert_eq!(
+        verify_tool(AgentId::Claude, ToolId::ContextMode),
+        Some(false),
+        "plugins/cache/ presence alone must NOT count as wired"
+    );
+}
+
+#[test]
+fn doctor_claude_plugin_cache_plus_enabled_plugins_is_not_missing() {
+    let _env = setup();
+    // Disk presence plus enabledPlugins: the enabled signal is what counts.
+    let p = claude_paths();
+    std::fs::create_dir_all(
+        p.dir
+            .join("plugins")
+            .join("cache")
+            .join("context-mode-marketplace")
+            .join("context-mode")
+            .join("2.2.6"),
+    )
+    .unwrap();
+    write_file(
+        &p.settings,
+        r#"{"enabledPlugins": ["context-mode@context-mode"]}"#,
+    )
+    .unwrap();
+    assert_eq!(
+        verify_tool(AgentId::Claude, ToolId::ContextMode),
+        Some(true),
+        "enabledPlugins must count as wired even with cache presence"
+    );
+}
+
+#[test]
 fn doctor_claude_native_server_entry_is_not_missing() {
     let _env = setup();
     let p = claude_paths();

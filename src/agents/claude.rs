@@ -446,12 +446,19 @@ fn mcp_healthy(tool: ToolId) -> bool {
 }
 
 /// Native context-mode v2 wiring counts as wired (#56): either the Claude
-/// plugin (`context-mode@context-mode`, recorded in `enabledPlugins` and in
-/// `~/.claude/plugins/installed_plugins.json` / `cache/`) or a
+/// plugin (`context-mode@context-mode`, recorded in `enabledPlugins`) or a
 /// `context-mode server ...` entry in `~/.claude.json` that context-mode's
 /// own setup (or the user) wrote. Either way the agent already gets
 /// context-mode's MCP tools without toksave's runmcp proxy, so doctor must
 /// not flag it `missing: Context-Mode`.
+///
+/// Mere presence on disk does NOT count: `~/.claude/plugins/
+/// installed_plugins.json` and `plugins/cache/` only prove the plugin was
+/// fetched, not that Claude loads it — only `enabledPlugins` proves that.
+/// Counting cache-only presence as wired made doctor report "all tools
+/// wired" while Claude never loaded the plugin, so an installed-but-
+/// disabled plugin is reported missing (and `doctor --fix` rewires it
+/// through the runmcp MCP entry instead).
 fn context_mode_native() -> bool {
     let p = claude_paths();
     if let Some(cfg) = read_json_file(&p.global_json).ok().flatten()
@@ -471,46 +478,5 @@ fn context_mode_native() -> bool {
     {
         return true;
     }
-    // Fetched on disk: `~/.claude/plugins/installed_plugins.json` records
-    // each install, and `cache/<marketplace>/context-mode/<version>/` holds
-    // the plugin files.
-    let plugins_dir = p.dir.join("plugins");
-    if let Some(installed) = read_json_file(&plugins_dir.join("installed_plugins.json"))
-        .ok()
-        .flatten()
-        && json_mentions_context_mode_plugin(&installed)
-    {
-        return true;
-    }
-    if let Ok(marketplaces) = std::fs::read_dir(plugins_dir.join("cache")) {
-        for market in marketplaces.flatten() {
-            if let Ok(plugins) = std::fs::read_dir(market.path())
-                && plugins.flatten().any(|e| e.file_name() == "context-mode")
-            {
-                return true;
-            }
-        }
-    }
     false
-}
-
-/// True when a parsed JSON value mentions the context-mode plugin by its
-/// exact name or `context-mode@<marketplace>` id (in a record, a path
-/// segment, or a plugin id) — not a mere substring, so e.g.
-/// `my-context-mode-tools` does not match.
-fn json_mentions_context_mode_plugin(value: &serde_json::Value) -> bool {
-    match value {
-        serde_json::Value::String(s) => {
-            s == "context-mode"
-                || s.starts_with("context-mode@")
-                || s.replace('\\', "/")
-                    .split('/')
-                    .any(|seg| seg == "context-mode")
-        }
-        serde_json::Value::Array(arr) => arr.iter().any(json_mentions_context_mode_plugin),
-        serde_json::Value::Object(map) => map
-            .iter()
-            .any(|(k, v)| k == "context-mode" || json_mentions_context_mode_plugin(v)),
-        _ => false,
-    }
 }

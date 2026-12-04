@@ -20,90 +20,34 @@ const CODEGRAPH_ARGS: &[&str] = &["runmcp", "codegraph", "serve", "--mcp"];
 /// required, with `--agent <id>` selecting the agent the server adapts to.
 /// The runmcp-level `--agent` is stripped by `parse_agent_flag`; the second
 /// one is passed through to the child (see `runmcp::parse_agent_flag`).
-fn context_mode_args(agent: AgentId) -> &'static [&'static str] {
+///
+/// The `<id>` is the agent's plain id, not `registry::AgentInfo::cli_bin`
+/// (Antigravity's CLI binary is `agy`, Cursor's is `agent`).
+fn context_mode_agent_id(agent: AgentId) -> &'static str {
     match agent {
-        AgentId::Claude => &[
-            "runmcp",
-            "--agent",
-            "claude",
-            "context-mode",
-            "server",
-            "--agent",
-            "claude",
-        ],
-        AgentId::Copilot => &[
-            "runmcp",
-            "--agent",
-            "copilot",
-            "context-mode",
-            "server",
-            "--agent",
-            "copilot",
-        ],
-        AgentId::Opencode => &[
-            "runmcp",
-            "--agent",
-            "opencode",
-            "context-mode",
-            "server",
-            "--agent",
-            "opencode",
-        ],
-        AgentId::Cursor => &[
-            "runmcp",
-            "--agent",
-            "cursor",
-            "context-mode",
-            "server",
-            "--agent",
-            "cursor",
-        ],
-        AgentId::Warp => &[
-            "runmcp",
-            "--agent",
-            "warp",
-            "context-mode",
-            "server",
-            "--agent",
-            "warp",
-        ],
-        AgentId::Droid => &[
-            "runmcp",
-            "--agent",
-            "droid",
-            "context-mode",
-            "server",
-            "--agent",
-            "droid",
-        ],
-        AgentId::Devin => &[
-            "runmcp",
-            "--agent",
-            "devin",
-            "context-mode",
-            "server",
-            "--agent",
-            "devin",
-        ],
-        AgentId::Antigravity => &[
-            "runmcp",
-            "--agent",
-            "antigravity",
-            "context-mode",
-            "server",
-            "--agent",
-            "antigravity",
-        ],
-        AgentId::Codex => &[
-            "runmcp",
-            "--agent",
-            "codex",
-            "context-mode",
-            "server",
-            "--agent",
-            "codex",
-        ],
+        AgentId::Claude => "claude",
+        AgentId::Copilot => "copilot",
+        AgentId::Opencode => "opencode",
+        AgentId::Cursor => "cursor",
+        AgentId::Warp => "warp",
+        AgentId::Droid => "droid",
+        AgentId::Devin => "devin",
+        AgentId::Antigravity => "antigravity",
+        AgentId::Codex => "codex",
     }
+}
+
+fn context_mode_args(agent: AgentId) -> [&'static str; 7] {
+    let id = context_mode_agent_id(agent);
+    [
+        "runmcp",
+        "--agent",
+        id,
+        "context-mode",
+        "server",
+        "--agent",
+        id,
+    ]
 }
 
 pub fn mcp_server_name(tool: ToolId) -> Option<&'static str> {
@@ -115,31 +59,45 @@ pub fn mcp_server_name(tool: ToolId) -> Option<&'static str> {
 }
 
 /// Expected `args` (or OpenCode command-array tail) for a toksave-managed MCP entry.
-pub fn expected_runmcp_args(agent: AgentId, tool: ToolId) -> Option<&'static [&'static str]> {
+pub fn expected_runmcp_args(agent: AgentId, tool: ToolId) -> Option<Vec<&'static str>> {
     match (agent, tool) {
         (AgentId::Claude | AgentId::Copilot | AgentId::Opencode, ToolId::Codegraph) => {
-            Some(CODEGRAPH_ARGS)
+            Some(CODEGRAPH_ARGS.to_vec())
         }
-        (AgentId::Claude | AgentId::Copilot | AgentId::Opencode, ToolId::ContextMode) => {
-            Some(context_mode_args(agent))
-        }
-        (AgentId::Cursor, ToolId::Codegraph) => {
-            Some(&["runmcp", "--agent", "cursor", "codegraph", "serve", "--mcp"])
-        }
-        (AgentId::Cursor, ToolId::ContextMode) => Some(context_mode_args(agent)),
-        (AgentId::Warp, ToolId::Codegraph) => {
-            Some(&["runmcp", "--agent", "warp", "codegraph", "serve", "--mcp"])
-        }
-        (AgentId::Warp, ToolId::ContextMode) => Some(context_mode_args(agent)),
-        (AgentId::Droid, ToolId::Codegraph) => {
-            Some(&["runmcp", "--agent", "droid", "codegraph", "serve", "--mcp"])
-        }
-        (AgentId::Droid, ToolId::ContextMode) => Some(context_mode_args(agent)),
-        (AgentId::Devin, ToolId::Codegraph) => {
-            Some(&["runmcp", "--agent", "devin", "codegraph", "serve", "--mcp"])
-        }
-        (AgentId::Devin, ToolId::ContextMode) => Some(context_mode_args(agent)),
-        (AgentId::Antigravity, ToolId::Codegraph) => Some(&[
+        (_, ToolId::ContextMode) => Some(context_mode_args(agent).to_vec()),
+        (AgentId::Cursor, ToolId::Codegraph) => Some(vec![
+            "runmcp",
+            "--agent",
+            "cursor",
+            "codegraph",
+            "serve",
+            "--mcp",
+        ]),
+        (AgentId::Warp, ToolId::Codegraph) => Some(vec![
+            "runmcp",
+            "--agent",
+            "warp",
+            "codegraph",
+            "serve",
+            "--mcp",
+        ]),
+        (AgentId::Droid, ToolId::Codegraph) => Some(vec![
+            "runmcp",
+            "--agent",
+            "droid",
+            "codegraph",
+            "serve",
+            "--mcp",
+        ]),
+        (AgentId::Devin, ToolId::Codegraph) => Some(vec![
+            "runmcp",
+            "--agent",
+            "devin",
+            "codegraph",
+            "serve",
+            "--mcp",
+        ]),
+        (AgentId::Antigravity, ToolId::Codegraph) => Some(vec![
             "runmcp",
             "--agent",
             "antigravity",
@@ -147,11 +105,14 @@ pub fn expected_runmcp_args(agent: AgentId, tool: ToolId) -> Option<&'static [&'
             "serve",
             "--mcp",
         ]),
-        (AgentId::Antigravity, ToolId::ContextMode) => Some(context_mode_args(agent)),
-        (AgentId::Codex, ToolId::Codegraph) => {
-            Some(&["runmcp", "--agent", "codex", "codegraph", "serve", "--mcp"])
-        }
-        (AgentId::Codex, ToolId::ContextMode) => Some(context_mode_args(agent)),
+        (AgentId::Codex, ToolId::Codegraph) => Some(vec![
+            "runmcp",
+            "--agent",
+            "codex",
+            "codegraph",
+            "serve",
+            "--mcp",
+        ]),
         _ => None,
     }
 }
@@ -202,7 +163,7 @@ pub fn json_tool_healthy(cfg: &Value, servers_key: &str, agent: AgentId, tool: T
     };
     cfg.get(servers_key)
         .and_then(|m| m.get(name))
-        .is_some_and(|entry| json_entry_healthy(entry, expected))
+        .is_some_and(|entry| json_entry_healthy(entry, &expected))
 }
 
 pub fn toml_tool_healthy(doc: &DocumentMut, agent: AgentId, tool: ToolId) -> bool {
@@ -229,7 +190,7 @@ pub fn toml_tool_healthy(doc: &DocumentMut, agent: AgentId, tool: ToolId) -> boo
         .and_then(|a| a.as_array())
         .map(|arr| arr.iter().filter_map(|v| v.as_str()).collect())
         .unwrap_or_default();
-    args.as_slice() == expected
+    args.as_slice() == expected.as_slice()
 }
 
 /// Split an MCP entry into (command, args), accepting both the string

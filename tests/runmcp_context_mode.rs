@@ -180,6 +180,90 @@ fn runmcp_context_mode_v1_keeps_bare_invocation() {
 }
 
 #[test]
+fn runmcp_context_mode_v1_new_config_args_are_stripped_to_bare() {
+    let _env = setup();
+    let (log, _fake) = install_fake_context_mode(&_env.root, "1.0.169");
+
+    // P0 from the #64 review: a config written for v2 (`server --agent
+    // <id>`) must not reach a v1 binary, which has no `server` subcommand.
+    let (code, stdout, _) = run_cmd(
+        &[
+            "runmcp",
+            "--agent",
+            "devin",
+            "context-mode",
+            "server",
+            "--agent",
+            "devin",
+        ],
+        INITIALIZE,
+    );
+    assert_eq!(code, 0, "runmcp should exit 0, stdout: {stdout}");
+    assert!(stdout.contains("\"serverInfo\""));
+    let lines = argv_lines(&log);
+    assert!(
+        lines.iter().any(|l| l.is_empty()),
+        "v1 must be launched bare (no `server` arg), argv log: {lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.contains("server")),
+        "v1 must not gain a `server` arg, argv log: {lines:?}"
+    );
+}
+
+#[test]
+fn runmcp_context_mode_unprobed_version_fails_closed_bare() {
+    let _env = setup();
+    // The version probe cannot establish a version (unparsable output):
+    // runmcp must leave the argv untouched instead of assuming v2.
+    let (log, _fake) = install_fake_context_mode(&_env.root, "unknown");
+
+    let (code, stdout, _) = run_cmd(&["runmcp", "--agent", "devin", "context-mode"], INITIALIZE);
+    assert_eq!(code, 0, "runmcp should exit 0, stdout: {stdout}");
+    assert!(stdout.contains("\"serverInfo\""));
+    let lines = argv_lines(&log);
+    assert!(
+        lines.iter().any(|l| l.is_empty()),
+        "unprobed version must be launched bare, argv log: {lines:?}"
+    );
+    assert!(
+        !lines.iter().any(|l| l.contains("server")),
+        "unprobed version must not gain a `server` arg, argv log: {lines:?}"
+    );
+}
+
+#[test]
+fn runmcp_context_mode_version_probe_is_cached() {
+    let _env = setup();
+    let (log, _fake) = install_fake_context_mode(&_env.root, "2.1.7");
+
+    let (code, stdout, _) = run_cmd(&["runmcp", "--agent", "devin", "context-mode"], INITIALIZE);
+    assert_eq!(code, 0, "runmcp should exit 0, stdout: {stdout}");
+    // The fake binary now claims to be v1 — but the script file itself is
+    // untouched, so its mtime is unchanged and the cached v2 probe must win.
+    // Safe: serialized by setup()'s env lock, held for the whole test.
+    unsafe {
+        std::env::set_var("TOKSTEST_CM_VERSION", "1.0.169");
+    }
+    let (code, stdout, _) = run_cmd(&["runmcp", "--agent", "devin", "context-mode"], INITIALIZE);
+    assert_eq!(code, 0, "runmcp should exit 0, stdout: {stdout}");
+    let lines = argv_lines(&log);
+    assert_eq!(
+        lines.iter().filter(|l| *l == "--version").count(),
+        1,
+        "the version probe must run once, not on every invocation: {lines:?}"
+    );
+    assert_eq!(
+        lines
+            .iter()
+            .filter(|l| *l == "server --agent devin")
+            .count(),
+        2,
+        "both runs must use the cached v2 behaviour: {lines:?}"
+    );
+}
+
+#[test]
 fn runmcp_context_mode_v2_new_config_args_are_not_duplicated() {
     let _env = setup();
     let (log, _fake) = install_fake_context_mode(&_env.root, "2.1.7");

@@ -160,25 +160,39 @@ pub fn parse_agent_flag(args: &[String]) -> (String, Vec<String>) {
 }
 
 /// Parse the major version from `context-mode --version` output ("2.1.7").
+/// Anchored on a semver pattern: the first digit run followed by `.` +
+/// digit. A bare number with no dotted version after it (an error code, a
+/// count, a year) is not a version and returns None.
 pub fn parse_context_mode_major(output: &str) -> Option<u64> {
-    let mut digits = String::new();
-    for c in output.chars() {
-        if c.is_ascii_digit() {
-            digits.push(c);
-        } else if !digits.is_empty() {
-            break;
+    let bytes = output.as_bytes();
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i].is_ascii_digit() {
+            let start = i;
+            while i < bytes.len() && bytes[i].is_ascii_digit() {
+                i += 1;
+            }
+            if i + 1 < bytes.len() && bytes[i] == b'.' && bytes[i + 1].is_ascii_digit() {
+                return output[start..i].parse().ok();
+            }
+            // Digit run with no `.` after it: not a version, keep scanning.
+        } else {
+            i += 1;
         }
     }
-    digits.parse().ok()
+    None
 }
 
 /// How long `context-mode --version` may take before runmcp gives up on
-/// version detection and assumes the current (v2) behaviour.
+/// version detection and leaves the argv untouched (fail closed — see
+/// `context_mode_server_args`).
 const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
 
 /// Run `<exe> --version` and parse the major version. Returns None when the
-/// probe fails, times out, or the output is unparsable — callers treat an
-/// unknown version as v2, the current release line.
+/// probe fails, times out, or the output is unparsable — callers must fail
+/// closed on None (leave the argv alone), never assume v2: defaulting an
+/// unprovable probe to the v2 rewrite silently broke v1 installs whenever
+/// the probe failed.
 pub fn context_mode_major_version(exe: &str) -> Option<u64> {
     let mut child = Command::new(exe)
         .arg("--version")
@@ -210,6 +224,69 @@ pub fn context_mode_major_version(exe: &str) -> Option<u64> {
     parse_context_mode_major(&buf)
 }
 
+/// Cache for the probed context-mode major version, keyed by the resolved
+/// exe path + the target file's mtime: `context-mode --version` spawns
+/// Node and can take up to `VERSION_PROBE_TIMEOUT`, so without a cache
+/// every runmcp invocation pays that probe. A stale entry (different path
+/// or mtime, e.g. after an npm upgrade) is ignored and the version is
+/// re-probed. Probe failures are never cached — a transient failure must
+/// not pin an unknown version. Best-effort throughout: any cache I/O
+/// error just means the next invocation re-probes. (`fs::metadata`
+/// follows symlinks, so an npm shim's cache entry tracks the real
+/// binary's mtime, not the shim's.)
+fn version_cache_path() -> PathBuf {
+    paths::cache_dir().join("context-mode-version.json")
+}
+
+fn read_cached_major(exe: &str, cache_path: &Path) -> Option<u64> {
+    let raw = fs::read_to_string(cache_path).ok()?;
+    let value: serde_json::Value = serde_json::from_str(&raw).ok()?;
+    if value.get("exe").and_then(|v| v.as_str()) != Some(exe) {
+        return None;
+    }
+    let mtime = fs::metadata(exe).ok()?.modified().ok()?;
+    let since = mtime.duration_since(std::time::UNIX_EPOCH).ok()?;
+    if value.get("mtime_secs").and_then(|v| v.as_u64()) != Some(since.as_secs())
+        || value.get("mtime_nanos").and_then(|v| v.as_u64())
+            != Some(u64::from(since.subsec_nanos()))
+    {
+        return None;
+    }
+    value.get("major").and_then(|v| v.as_u64())
+}
+
+fn write_cached_major(exe: &str, cache_path: &Path, major: u64) {
+    let Ok(mtime) = fs::metadata(exe).and_then(|m| m.modified()) else {
+        return;
+    };
+    let Ok(since) = mtime.duration_since(std::time::UNIX_EPOCH) else {
+        return;
+    };
+    let value = serde_json::json!({
+        "exe": exe,
+        "mtime_secs": since.as_secs(),
+        "mtime_nanos": since.subsec_nanos(),
+        "major": major,
+    });
+    if let Some(parent) = cache_path.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let _ = fs::write(cache_path, value.to_string());
+}
+
+/// Probe the context-mode major version, cached by exe path + mtime (see
+/// `read_cached_major`). Returns None when the version cannot be
+/// established — callers must fail closed on None, never assume v2.
+pub fn cached_context_mode_major_version(exe: &str) -> Option<u64> {
+    let cache_path = version_cache_path();
+    if let Some(major) = read_cached_major(exe, &cache_path) {
+        return Some(major);
+    }
+    let major = context_mode_major_version(exe)?;
+    write_cached_major(exe, &cache_path, major);
+    Some(major)
+}
+
 /// True when the requested tool (as typed, or as resolved) is context-mode.
 fn is_context_mode_request(requested: &str, exe: &str) -> bool {
     [requested, exe].iter().any(|cand| {
@@ -223,14 +300,49 @@ fn is_context_mode_request(requested: &str, exe: &str) -> bool {
     })
 }
 
+/// Strip the v2 form from child args, restoring the bare v1 form: a
+/// leading `server`/`mcp` token and any `--agent <id>` pair are removed.
+/// v1 serves MCP from a bare invocation, so a config written for v2
+/// (`server --agent <id>`) must not reach a v1 binary — it has no `server`
+/// subcommand and would fail to start.
+fn strip_context_mode_v2_form(args: &[String]) -> Vec<String> {
+    let mut rest = args;
+    if matches!(
+        rest.first().map(String::as_str),
+        Some("server") | Some("mcp")
+    ) {
+        rest = &rest[1..];
+    }
+    let mut out = Vec::with_capacity(rest.len());
+    let mut i = 0;
+    while i < rest.len() {
+        if rest[i] == "--agent" {
+            // Skip the flag and its value (or a dangling flag at the end).
+            i += 2;
+        } else {
+            out.push(rest[i].clone());
+            i += 1;
+        }
+    }
+    out
+}
+
 /// Rewrite the args passed to a context-mode child (the argv after the
 /// `context-mode` tool name itself) so context-mode 2.x actually serves
 /// MCP: a bare `context-mode` prints CLI usage and exits in v2, which needs
 /// `context-mode server --agent <id>` (alias `mcp`).
-/// - v1 (`version_major == Some(1)`): left untouched — bare v1 serves MCP.
-/// - v2 or unknown version: `server` is prepended unless the first arg is
-///   already `server`/`mcp`, and `--agent <id>` is appended when the
-///   runmcp-level agent is known and the child args don't already carry one.
+/// - v1 (`version_major == Some(1)`): restore the bare form — strip a
+///   leading `server`/`mcp` token and any `--agent <id>` pair, so a
+///   config written for v2 does not break a v1 install.
+/// - Unknown version (`None`, probe failed/timed out/unparsable): fail
+///   closed and leave the args untouched. Defaulting to the v2 rewrite
+///   here silently broke v1 installs whenever the probe failed, so an
+///   unprovable version must not rewrite anything (a v2 install then
+///   fails loudly with CLI usage instead of starting, rather than a v1
+///   install breaking silently).
+/// - v2: `server` is prepended unless the first arg is already
+///   `server`/`mcp`, and `--agent <id>` is appended when the runmcp-level
+///   agent is known and the child args don't already carry one.
 ///   Existing configs written before this fix (bare
 ///   `runmcp [--agent <id>] context-mode`) keep working through this.
 pub fn context_mode_server_args(
@@ -238,21 +350,24 @@ pub fn context_mode_server_args(
     args: &[String],
     version_major: Option<u64>,
 ) -> Vec<String> {
-    if version_major == Some(1) {
-        return args.to_vec();
+    match version_major {
+        Some(1) => strip_context_mode_v2_form(args),
+        None => args.to_vec(),
+        Some(_) => {
+            let mut out = args.to_vec();
+            if !matches!(
+                out.first().map(String::as_str),
+                Some("server") | Some("mcp")
+            ) {
+                out.insert(0, "server".to_string());
+            }
+            if !agent.is_empty() && !out.iter().any(|a| a == "--agent") {
+                out.push("--agent".to_string());
+                out.push(agent.to_string());
+            }
+            out
+        }
     }
-    let mut out = args.to_vec();
-    if !matches!(
-        out.first().map(String::as_str),
-        Some("server") | Some("mcp")
-    ) {
-        out.insert(0, "server".to_string());
-    }
-    if !agent.is_empty() && !out.iter().any(|a| a == "--agent") {
-        out.push("--agent".to_string());
-        out.push(agent.to_string());
-    }
-    out
 }
 
 const USAGE: &str = "Usage: toksave runmcp [--agent <id>] <script_path|tool> [args...]";
@@ -301,8 +416,10 @@ pub fn run(args: &[String]) -> i32 {
     // context-mode 2.x: a bare invocation prints CLI usage and exits instead
     // of serving MCP, so normalize legacy `runmcp [--agent <id>] context-mode`
     // argv to `context-mode server --agent <id>` (v1 keeps the bare form).
+    // The version probe is cached by exe path + mtime, and an unprovable
+    // version leaves the argv untouched (fail closed) rather than assuming v2.
     if is_context_mode_request(requested, &exe) {
-        let version = context_mode_major_version(&exe);
+        let version = cached_context_mode_major_version(&exe);
         cmd_args = context_mode_server_args(&agent, &cmd_args, version);
     }
 
@@ -390,10 +507,50 @@ mod tests {
             context_mode_server_args("devin", &[], Some(2)),
             s(&["server", "--agent", "devin"])
         );
-        // Unknown version defaults to v2 behaviour (the current release).
+    }
+
+    #[test]
+    fn context_mode_unknown_version_leaves_args_untouched() {
+        // Fail closed: an unprovable version (probe failed, timed out, or
+        // unparsable output) must not rewrite anything. Defaulting to v2
+        // here silently broke v1 installs whenever the probe failed.
         assert_eq!(
             context_mode_server_args("devin", &[], None),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            context_mode_server_args("devin", &s(&["server", "--agent", "devin"]), None),
             s(&["server", "--agent", "devin"])
+        );
+    }
+
+    #[test]
+    fn context_mode_v1_new_config_args_are_stripped_to_bare() {
+        // P0 from the #64 review: a config written for v2 (`server
+        // --agent <id>`) must not reach a v1 binary, which has no `server`
+        // subcommand — restore the bare form instead.
+        assert_eq!(
+            context_mode_server_args("devin", &s(&["server", "--agent", "devin"]), Some(1)),
+            Vec::<String>::new()
+        );
+        // The `mcp` alias is stripped the same way.
+        assert_eq!(
+            context_mode_server_args("devin", &s(&["mcp", "--agent", "devin"]), Some(1)),
+            Vec::<String>::new()
+        );
+        // Bare v1 stays bare, with or without a stray `--agent` pair.
+        assert_eq!(
+            context_mode_server_args("devin", &[], Some(1)),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            context_mode_server_args("devin", &s(&["--agent", "devin"]), Some(1)),
+            Vec::<String>::new()
+        );
+        // Anything else is preserved.
+        assert_eq!(
+            context_mode_server_args("devin", &s(&["server", "--foo", "bar"]), Some(1)),
+            s(&["--foo", "bar"])
         );
     }
 
@@ -428,10 +585,6 @@ mod tests {
             context_mode_server_args("devin", &[], Some(1)),
             Vec::<String>::new()
         );
-        assert_eq!(
-            context_mode_server_args("devin", &s(&["--agent", "devin"]), Some(1)),
-            s(&["--agent", "devin"])
-        );
     }
 
     #[test]
@@ -441,5 +594,60 @@ mod tests {
         assert_eq!(parse_context_mode_major("v2.2.6"), Some(2));
         assert_eq!(parse_context_mode_major(""), None);
         assert_eq!(parse_context_mode_major("unknown"), None);
+    }
+
+    #[test]
+    fn parse_context_mode_major_is_anchored_on_semver() {
+        // A version reported with a name or prefix still parses.
+        assert_eq!(parse_context_mode_major("context-mode 2.2.6\n"), Some(2));
+        assert_eq!(parse_context_mode_major("version 10.2.3"), Some(10));
+        // A bare number with no dotted version after it is not a version:
+        // an error code, a count, or a date must not be mistaken for one.
+        assert_eq!(parse_context_mode_major("error 404: not found"), None);
+        assert_eq!(parse_context_mode_major("2"), None);
+        assert_eq!(parse_context_mode_major("2026-12-04"), None);
+        // The first semver-looking run wins, not a later one.
+        assert_eq!(parse_context_mode_major("build 7, version 3.0.1"), Some(3));
+    }
+
+    #[test]
+    fn version_cache_round_trip_is_keyed_by_exe_and_mtime() {
+        let dir =
+            std::env::temp_dir().join(format!("toksave-version-cache-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let exe = dir.join("context-mode");
+        std::fs::write(&exe, "#!/bin/sh\necho 2.2.6\n").unwrap();
+        let cache_path = dir.join("context-mode-version.json");
+        let exe_str = exe.to_string_lossy().into_owned();
+
+        // No entry yet.
+        assert_eq!(read_cached_major(&exe_str, &cache_path), None);
+        // Write + read back. This file is not executable, so a real probe
+        // would return None — a hit here proves the cache is consulted.
+        write_cached_major(&exe_str, &cache_path, 2);
+        assert_eq!(read_cached_major(&exe_str, &cache_path), Some(2));
+        // A different exe path does not hit the entry.
+        assert_eq!(
+            read_cached_major(&dir.join("other").to_string_lossy(), &cache_path),
+            None
+        );
+        // A stale entry (mtime no longer matches the file) is ignored.
+        std::fs::write(
+            &cache_path,
+            serde_json::json!({
+                "exe": exe_str,
+                "mtime_secs": 0,
+                "mtime_nanos": 0,
+                "major": 2,
+            })
+            .to_string(),
+        )
+        .unwrap();
+        assert_eq!(read_cached_major(&exe_str, &cache_path), None);
+        // Corrupt cache is ignored, not fatal.
+        std::fs::write(&cache_path, "not json").unwrap();
+        assert_eq!(read_cached_major(&exe_str, &cache_path), None);
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
