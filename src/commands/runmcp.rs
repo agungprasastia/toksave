@@ -9,6 +9,7 @@ use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
+use std::time::{Duration, Instant};
 
 /// True when the file at `path` has a Node shebang (`#!/usr/bin/env node`
 /// or any `#!...node[.exe]` line). Non-readable files are not Node scripts.
@@ -135,14 +136,20 @@ fn pre_index_if_needed(project_root: &Path) {
         .spawn();
 }
 
-/// Split out the `--agent <id>` flag. Returns (agent, remaining args).
+/// Split out the FIRST `--agent <id>` flag (the runmcp-level one). Returns
+/// (agent, remaining args). Any later `--agent <id>` pair belongs to the
+/// child command and must be preserved: context-mode v2 needs its own
+/// `--agent` after `server`, so stripping every occurrence would silently
+/// drop it from `runmcp --agent devin context-mode server --agent devin`.
 pub fn parse_agent_flag(args: &[String]) -> (String, Vec<String>) {
     let mut rest = Vec::with_capacity(args.len());
     let mut agent = String::new();
+    let mut stripped = false;
     let mut i = 0;
     while i < args.len() {
-        if args[i] == "--agent" && i + 1 < args.len() {
+        if !stripped && args[i] == "--agent" && i + 1 < args.len() {
             agent = args[i + 1].clone();
+            stripped = true;
             i += 2;
         } else {
             rest.push(args[i].clone());
@@ -150,6 +157,102 @@ pub fn parse_agent_flag(args: &[String]) -> (String, Vec<String>) {
         }
     }
     (agent, rest)
+}
+
+/// Parse the major version from `context-mode --version` output ("2.1.7").
+pub fn parse_context_mode_major(output: &str) -> Option<u64> {
+    let mut digits = String::new();
+    for c in output.chars() {
+        if c.is_ascii_digit() {
+            digits.push(c);
+        } else if !digits.is_empty() {
+            break;
+        }
+    }
+    digits.parse().ok()
+}
+
+/// How long `context-mode --version` may take before runmcp gives up on
+/// version detection and assumes the current (v2) behaviour.
+const VERSION_PROBE_TIMEOUT: Duration = Duration::from_secs(3);
+
+/// Run `<exe> --version` and parse the major version. Returns None when the
+/// probe fails, times out, or the output is unparsable — callers treat an
+/// unknown version as v2, the current release line.
+pub fn context_mode_major_version(exe: &str) -> Option<u64> {
+    let mut child = Command::new(exe)
+        .arg("--version")
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .spawn()
+        .ok()?;
+    let stdout = child.stdout.take();
+    let start = Instant::now();
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {
+                if start.elapsed() > VERSION_PROBE_TIMEOUT {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return None;
+                }
+                std::thread::sleep(Duration::from_millis(25));
+            }
+            Err(_) => return None,
+        }
+    }
+    let mut buf = String::new();
+    if let Some(mut out) = stdout {
+        let _ = out.read_to_string(&mut buf);
+    }
+    parse_context_mode_major(&buf)
+}
+
+/// True when the requested tool (as typed, or as resolved) is context-mode.
+fn is_context_mode_request(requested: &str, exe: &str) -> bool {
+    [requested, exe].iter().any(|cand| {
+        let base = cand.replace('\\', "/");
+        let base = base.rsplit('/').next().unwrap_or(&base);
+        let base = base
+            .strip_suffix(".exe")
+            .or_else(|| base.strip_suffix(".cmd"))
+            .unwrap_or(base);
+        base.eq_ignore_ascii_case("context-mode")
+    })
+}
+
+/// Rewrite the args passed to a context-mode child (the argv after the
+/// `context-mode` tool name itself) so context-mode 2.x actually serves
+/// MCP: a bare `context-mode` prints CLI usage and exits in v2, which needs
+/// `context-mode server --agent <id>` (alias `mcp`).
+/// - v1 (`version_major == Some(1)`): left untouched — bare v1 serves MCP.
+/// - v2 or unknown version: `server` is prepended unless the first arg is
+///   already `server`/`mcp`, and `--agent <id>` is appended when the
+///   runmcp-level agent is known and the child args don't already carry one.
+///   Existing configs written before this fix (bare
+///   `runmcp [--agent <id>] context-mode`) keep working through this.
+pub fn context_mode_server_args(
+    agent: &str,
+    args: &[String],
+    version_major: Option<u64>,
+) -> Vec<String> {
+    if version_major == Some(1) {
+        return args.to_vec();
+    }
+    let mut out = args.to_vec();
+    if !matches!(
+        out.first().map(String::as_str),
+        Some("server") | Some("mcp")
+    ) {
+        out.insert(0, "server".to_string());
+    }
+    if !agent.is_empty() && !out.iter().any(|a| a == "--agent") {
+        out.push("--agent".to_string());
+        out.push(agent.to_string());
+    }
+    out
 }
 
 const USAGE: &str = "Usage: toksave runmcp [--agent <id>] <script_path|tool> [args...]";
@@ -161,7 +264,7 @@ pub fn run(args: &[String]) -> i32 {
         eprintln!("{USAGE}");
         return 1;
     }
-    let (_agent, args) = parse_agent_flag(args);
+    let (agent, args) = parse_agent_flag(args);
 
     // Pre-index: auto sync per-project codegraph index when present.
     if let Ok(cwd) = env::current_dir() {
@@ -193,6 +296,14 @@ pub fn run(args: &[String]) -> i32 {
             "Install the tool (e.g. npm i -g @colbymchenry/codegraph context-mode) and ensure PATH includes its bin dir."
         );
         return 1;
+    }
+
+    // context-mode 2.x: a bare invocation prints CLI usage and exits instead
+    // of serving MCP, so normalize legacy `runmcp [--agent <id>] context-mode`
+    // argv to `context-mode server --agent <id>` (v1 keeps the bare form).
+    if is_context_mode_request(requested, &exe) {
+        let version = context_mode_major_version(&exe);
+        cmd_args = context_mode_server_args(&agent, &cmd_args, version);
     }
 
     if Path::new(&exe).is_file() && is_node_shebang_script(Path::new(&exe)) {
@@ -239,4 +350,96 @@ pub fn run(args: &[String]) -> i32 {
         let _ = h.join();
     }
     status.code().unwrap_or(1)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn s(args: &[&str]) -> Vec<String> {
+        args.iter().map(|a| (*a).to_string()).collect()
+    }
+
+    #[test]
+    fn parse_agent_flag_strips_only_the_first_occurrence() {
+        // Regression test for #56: the second `--agent` belongs to the
+        // context-mode child (`server --agent <id>`) and must survive.
+        let (agent, rest) = parse_agent_flag(&s(&[
+            "--agent",
+            "devin",
+            "context-mode",
+            "server",
+            "--agent",
+            "devin",
+        ]));
+        assert_eq!(agent, "devin");
+        assert_eq!(rest, s(&["context-mode", "server", "--agent", "devin"]));
+    }
+
+    #[test]
+    fn parse_agent_flag_without_flag_is_identity() {
+        let (agent, rest) = parse_agent_flag(&s(&["codegraph", "serve", "--mcp"]));
+        assert_eq!(agent, "");
+        assert_eq!(rest, s(&["codegraph", "serve", "--mcp"]));
+    }
+
+    #[test]
+    fn context_mode_v2_legacy_bare_args_gain_server_and_agent() {
+        // The exact repro from #56: `runmcp --agent devin context-mode`.
+        assert_eq!(
+            context_mode_server_args("devin", &[], Some(2)),
+            s(&["server", "--agent", "devin"])
+        );
+        // Unknown version defaults to v2 behaviour (the current release).
+        assert_eq!(
+            context_mode_server_args("devin", &[], None),
+            s(&["server", "--agent", "devin"])
+        );
+    }
+
+    #[test]
+    fn context_mode_v2_args_without_agent_gain_server_only() {
+        // Legacy agent-less configs (Claude/Copilot/Opencode): `server`
+        // without `--agent` still handshakes (verified against 2.2.6).
+        assert_eq!(context_mode_server_args("", &[], Some(2)), s(&["server"]));
+    }
+
+    #[test]
+    fn context_mode_v2_already_server_args_are_untouched() {
+        assert_eq!(
+            context_mode_server_args("devin", &s(&["server", "--agent", "devin"]), Some(2)),
+            s(&["server", "--agent", "devin"])
+        );
+        // The `mcp` alias is accepted as-is.
+        assert_eq!(
+            context_mode_server_args("devin", &s(&["mcp", "--agent", "devin"]), Some(2)),
+            s(&["mcp", "--agent", "devin"])
+        );
+        // A child-side `--agent` is kept, not duplicated.
+        assert_eq!(
+            context_mode_server_args("devin", &s(&["--agent", "devin"]), Some(2)),
+            s(&["server", "--agent", "devin"])
+        );
+    }
+
+    #[test]
+    fn context_mode_v1_bare_args_are_untouched() {
+        assert_eq!(
+            context_mode_server_args("devin", &[], Some(1)),
+            Vec::<String>::new()
+        );
+        assert_eq!(
+            context_mode_server_args("devin", &s(&["--agent", "devin"]), Some(1)),
+            s(&["--agent", "devin"])
+        );
+    }
+
+    #[test]
+    fn parse_context_mode_major_reads_first_number() {
+        assert_eq!(parse_context_mode_major("2.1.7\n"), Some(2));
+        assert_eq!(parse_context_mode_major("1.0.169"), Some(1));
+        assert_eq!(parse_context_mode_major("v2.2.6"), Some(2));
+        assert_eq!(parse_context_mode_major(""), None);
+        assert_eq!(parse_context_mode_major("unknown"), None);
+    }
 }

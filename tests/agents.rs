@@ -633,3 +633,65 @@ async fn test_warp_mcp_write_rollback() {
         );
     }
 }
+
+#[tokio::test]
+async fn test_devin_context_mode_wires_v2_server_args() {
+    let _env = common::setup();
+    wire_tool(AgentId::Devin, ToolId::ContextMode, &RunOpts::default())
+        .await
+        .unwrap();
+    assert_eq!(verify_tool(AgentId::Devin, ToolId::ContextMode), Some(true));
+    let cfg = read_json_file(&devin_paths().mcp_config).unwrap().unwrap();
+    let args: Vec<&str> = cfg["mcpServers"]["context-mode"]["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    // #56: v2 needs `server --agent <id>`; bare `context-mode` only prints usage.
+    assert_eq!(
+        args,
+        [
+            "runmcp",
+            "--agent",
+            "devin",
+            "context-mode",
+            "server",
+            "--agent",
+            "devin"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn test_claude_context_mode_wires_v2_server_args() {
+    let _env = common::setup();
+    wire_tool(AgentId::Claude, ToolId::ContextMode, &RunOpts::default())
+        .await
+        .unwrap();
+    assert_eq!(
+        verify_tool(AgentId::Claude, ToolId::ContextMode),
+        Some(true)
+    );
+    let cfg = read_json_file(&claude_paths().global_json)
+        .unwrap()
+        .unwrap();
+    let args: Vec<&str> = cfg["mcpServers"]["context-mode"]["args"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|v| v.as_str().unwrap())
+        .collect();
+    assert_eq!(
+        args,
+        [
+            "runmcp",
+            "--agent",
+            "claude",
+            "context-mode",
+            "server",
+            "--agent",
+            "claude"
+        ]
+    );
+}

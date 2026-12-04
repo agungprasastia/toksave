@@ -88,7 +88,15 @@ impl Agent for CursorAgent {
             ToolId::ContextMode => {
                 configure_mcp(
                     "context-mode",
-                    vec!["runmcp", "--agent", "cursor", "context-mode"],
+                    vec![
+                        "runmcp",
+                        "--agent",
+                        "cursor",
+                        "context-mode",
+                        "server",
+                        "--agent",
+                        "cursor",
+                    ],
                 )?;
                 write_owner("cursor", "context-mode")?;
                 Ok(true)
@@ -183,6 +191,9 @@ impl Agent for CursorAgent {
                     crate::registry::AgentId::Cursor,
                     ToolId::ContextMode,
                 )
+                // Native v2 wiring (#56): `context-mode server ...` written
+                // without toksave's proxy.
+                || crate::util::mcp::json_context_mode_native_healthy(c, "mcpServers")
             })),
             ToolId::Caveman => Some(has_owner("cursor", "caveman")),
             ToolId::Rtk => {
