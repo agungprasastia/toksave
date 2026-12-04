@@ -51,17 +51,17 @@ pub fn is_managed_hook(fields: &[&str]) -> bool {
     MANAGED_HOOKS.contains(&fields[1])
 }
 
-/// Drive-letter paths with forward slashes (`C:/Users/.../toksave.exe`) are
-/// valid in cmd.exe and Git Bash, but Windows PowerShell 5.1 (and typically 7)
-/// parses `C:` as Set-Location and `/Users/...` as a switch. Hook command
-/// strings must use backslashes. MCP argv is CreateProcess and is exempt
-/// (those entries are not `is_managed_hook`).
-pub fn windows_powershell_hostile_path(exe: &str) -> bool {
+/// Backslash paths in hook command strings (`C:\Users\...\toksave.exe`) are
+/// valid in cmd.exe and PowerShell, but agents such as Devin run hooks through
+/// Git Bash, where an unquoted `\` is an escape: the path collapses
+/// (`C:Users...`) and the hook fails with exit 127 (issue #55). Hook strings
+/// must use forward slashes. Only applies to managed hook strings (`managed`);
+/// MCP argv is CreateProcess and is exempt.
+pub fn windows_bash_hostile_path(exe: &str) -> bool {
     if !cfg!(windows) {
         return false;
     }
-    let b = exe.as_bytes();
-    b.len() >= 3 && b[1] == b':' && b[2] == b'/'
+    exe.contains('\\')
 }
 
 /// Walk a parsed config, collecting every `command` entry (string or argv
@@ -158,13 +158,18 @@ fn short_path(p: &str) -> String {
 }
 
 /// Probe one wired command. Returns a problem detail, or None when fine.
+///
+/// Note: forward-slash drive paths (`C:/...`) are the intended hook-command
+/// form on Windows — Git Bash (Devin's hook runner) requires them, and they
+/// also work in cmd and PowerShell (issue #55) — so they are never flagged
+/// here. MCP argv is CreateProcess and was never subject to this check.
 fn probe_command(exe: &str, args: &[String], managed: bool) -> Option<String> {
     if exe.is_empty() {
         return Some("empty command".to_string());
     }
-    if managed && windows_powershell_hostile_path(exe) {
+    if managed && windows_bash_hostile_path(exe) {
         return Some(format!(
-            "forward-slash path breaks PowerShell 5.1/7: {}",
+            "backslash path breaks Git Bash hooks (Devin runs hooks through bash): {}",
             short_path(exe)
         ));
     }
@@ -348,14 +353,36 @@ mod tests {
     }
 
     #[test]
-    fn windows_powershell_hostile_path_detects_forward_slash_drive_paths() {
-        if cfg!(windows) {
-            assert!(windows_powershell_hostile_path(r"C:/tools/toksave.exe"));
-            assert!(!windows_powershell_hostile_path(r"C:\tools\toksave.exe"));
-            assert!(!windows_powershell_hostile_path("toksave"));
-        } else {
-            assert!(!windows_powershell_hostile_path(r"C:/tools/toksave.exe"));
+    fn probe_command_does_not_flag_forward_slash_managed_hook() {
+        // Forward slashes are the intended hook-command form on Windows (Git
+        // Bash requires them, issue #55); doctor must not report them as
+        // broken. A nonexistent path is still reported, just not for its
+        // slashes.
+        let issue = probe_command(
+            r"C:/tools/toksave.exe",
+            &["rtk-hook".to_string(), "claude".to_string()],
+            true,
+        );
+        assert!(
+            issue
+                .as_deref()
+                .is_none_or(|i| !i.contains("forward-slash")),
+            "forward-slash hook path must not be flagged: {issue:?}"
+        );
+    }
+
+    #[test]
+    fn probe_command_flags_backslash_managed_hook_on_windows() {
+        if !cfg!(windows) {
+            return;
         }
+        let issue = probe_command(
+            r"C:\tools\toksave.exe",
+            &["rtk-hook".to_string(), "claude".to_string()],
+            true,
+        )
+        .expect("backslash hook must be flagged for Git Bash");
+        assert!(issue.contains("backslash path"), "got: {issue}");
     }
 
     #[test]
@@ -448,25 +475,9 @@ args = ["runmcp", "codegraph", "serve", "--mcp"]
     #[test]
     fn live_hook_fails_on_bad_exit() {
         let exe = std::env::current_exe().expect("test binary");
-        // Keep native separators. Forward-slash drive paths (`C:/...`) are
-        // flagged as PowerShell-hostile for hook strings and would skip live_hook.
         let exe = exe.to_string_lossy().into_owned();
         let issue = probe_command(exe.as_str(), &["--badflag".to_string()], true)
             .expect("bad exit must be reported");
         assert!(issue.contains("hook not runnable"), "got: {issue}");
-    }
-
-    #[test]
-    fn probe_command_flags_forward_slash_managed_hook_on_windows() {
-        if !cfg!(windows) {
-            return;
-        }
-        let issue = probe_command(
-            r"C:/tools/toksave.exe",
-            &["rtk-hook".to_string(), "claude".to_string()],
-            true,
-        )
-        .expect("forward-slash hook must be flagged");
-        assert!(issue.contains("forward-slash path"), "got: {issue}");
     }
 }

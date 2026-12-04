@@ -47,7 +47,7 @@ When running `toksave uninstall` or unwiring specific agents:
 
 ### 3. Windows Native Reliability
 - **PATHEXT Resolution**: Spawns PATHEXT-qualified binaries (`.cmd` / `.exe`) to prevent bare npm shim execution failures (`os error 193`).
-- **Windows shell tokens**: Hook `command` strings and RTK prefixes use backslashes so they run in cmd.exe, Windows PowerShell 5.1, and pwsh 7 without Git Bash. MCP `command` fields stay forward-slash (`toksave_abs()`) because agents spawn them via CreateProcess. `toksave doctor` flags leftover `C:/...` hook paths that PowerShell cannot run.
+- **Windows shell tokens**: Hook `command` strings and RTK prefixes use forward slashes so they run in Git Bash (Devin's hook runner, where backslashes are escapes — issue #55), cmd.exe, Windows PowerShell 5.1, and pwsh 7. MCP `command` fields stay forward-slash (`toksave_abs()`) because agents spawn them via CreateProcess. `toksave doctor` flags leftover `C:\...` hook paths that Git Bash cannot run.
 
 ### 4. Smart Init Sequence
 During `toksave init`:

@@ -114,6 +114,6 @@ Unwiring an agent surgically strips this block while leaving user-written instru
 
 ## Windows shells
 
-TokSave on Windows supports **cmd.exe**, **Windows PowerShell 5.1** (`powershell.exe`), and **PowerShell 7** (`pwsh`). Git Bash is not required.
+TokSave on Windows supports **Git Bash**, **cmd.exe**, **Windows PowerShell 5.1** (`powershell.exe`), and **PowerShell 7** (`pwsh`). Git Bash is required by Devin, which runs hooks through it.
 
-Hook `command` strings and RTK prefixes use backslashes (`C:\Users\...\toksave.exe rtk-hook claude`). MCP `command` fields keep forward slashes because agents spawn them with CreateProcess, not a shell. Re-run `toksave init` or `toksave doctor --fix` after upgrading so old `C:/...` hook paths are rewritten.
+Hook `command` strings and RTK prefixes use forward slashes (`C:/Users/.../toksave.exe rtk-hook claude`): Git Bash treats backslashes as escapes, so a backslash path collapses and the hook fails with exit 127 (issue #55). MCP `command` fields keep forward slashes because agents spawn them with CreateProcess, not a shell. Re-run `toksave init` or `toksave doctor --fix` after upgrading so old `C:\...` hook paths are rewritten.

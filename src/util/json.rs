@@ -218,7 +218,19 @@ pub fn merge_hook_group(
 }
 
 /// True when `entry` is a hook group whose inner `hooks[].command` contains `managed_marker`.
+/// Also matches Devin's documented flat hook shape, where the command sits
+/// directly on the group (`{ "matcher": "exec", "type": "command", "command":
+/// "..." }`, docs.devin.ai/cli/extensibility/hooks/overview) with no nested
+/// `hooks` array: without this, re-init would append a second PreToolUse
+/// entry instead of replacing a flat toksave-managed one (issue #55).
 fn is_managed_hook(entry: &serde_json::Value, managed_marker: &str) -> bool {
+    if entry
+        .get("command")
+        .and_then(|c| c.as_str())
+        .is_some_and(|c| c.contains(managed_marker))
+    {
+        return true;
+    }
     entry
         .get("hooks")
         .and_then(|h| h.as_array())
@@ -286,6 +298,32 @@ mod pretool_tests {
         assert_eq!(
             arr[1]["hooks"][0]["command"].as_str().unwrap(),
             "/toksave rtk-hook warp v2"
+        );
+    }
+
+    #[test]
+    fn merge_pretool_use_replaces_flat_devin_shaped_entry() {
+        // Devin's documented hook shape is flat (`command` on the group, no
+        // nested `hooks` array). A stale flat toksave-managed entry must be
+        // replaced on re-init, not kept alongside the new one (issue #55).
+        let mut cfg = json!({
+            "PreToolUse": [
+                { "matcher": "exec", "type": "command", "command": "C:\\Users\\jon\\toksave.exe rtk-hook devin", "timeout": 10 },
+                { "matcher": "exec", "type": "command", "command": "echo user", "timeout": 10 }
+            ]
+        });
+        let entry = json!({
+            "matcher": "exec",
+            "hooks": [{ "type": "command", "command": "C:/Users/jon/toksave.exe rtk-hook devin", "timeout": 10 }]
+        });
+        merge_pretool_use(&mut cfg, entry, "rtk-hook devin");
+        let arr = cfg["PreToolUse"].as_array().unwrap();
+        assert_eq!(arr.len(), 2, "{arr:?}");
+        // The flat user entry survives untouched; the flat toksave entry is gone.
+        assert_eq!(arr[0]["command"].as_str().unwrap(), "echo user");
+        assert_eq!(
+            arr[1]["hooks"][0]["command"].as_str().unwrap(),
+            "C:/Users/jon/toksave.exe rtk-hook devin"
         );
     }
 

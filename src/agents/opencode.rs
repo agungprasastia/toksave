@@ -147,7 +147,9 @@ function resolveRtkBin() {
     ? path.join(process.env.LOCALAPPDATA || path.join(os.homedir(), "AppData", "Local"), "Programs", "toksave", "rtk.exe")
     : path.join(os.homedir(), ".local", "bin", "rtk");
   if (fs.existsSync(localPath)) {
-    rtkBin = process.platform === "win32" ? localPath.replace(/\//g, "\\") : localPath;
+    // Forward slashes on Windows: the rewritten command may run through Git
+    // Bash, where backslashes are escapes (toksave issue #55).
+    rtkBin = process.platform === "win32" ? localPath.replace(/\\/g, "/") : localPath;
     if (/\s/.test(rtkBin)) rtkBin = `"${rtkBin}"`;
   }
   return rtkBin;

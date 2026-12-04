@@ -53,10 +53,11 @@ pub fn run(agent: Option<&str>) -> i32 {
 }
 
 /// Absolute path to the locally-installed `rtk` binary when present, formatted
-/// for cmd.exe / Windows PowerShell 5.1 / pwsh 7 (backslashes; see `winsh`).
-/// Falls back to bare `rtk` when nothing is installed under toksave's managed
-/// bin dir, so a system-wide install (Homebrew, cargo install, PATH-managed)
-/// still works.
+/// as a shell token (forward slashes on Windows, see `winsh`): the rewritten
+/// command is returned to the agent, which may run it through Git Bash, where
+/// backslashes are escapes (issue #55). Falls back to bare `rtk` when nothing
+/// is installed under toksave's managed bin dir, so a system-wide install
+/// (Homebrew, cargo install, PATH-managed) still works.
 fn rtk_command_prefix() -> String {
     let local = crate::tools::rtk::local_rtk_path();
     if local.exists() {

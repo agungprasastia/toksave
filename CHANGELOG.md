@@ -5,6 +5,14 @@ All notable changes to TokSave will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.0.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [Unreleased]
+
+### Fixed
+
+- **Windows hook commands use forward-slash paths (Devin exit 127)**: `toksave init` wrote hook commands with unquoted backslash paths (`C:\Users\...\toksave.exe rtk-hook devin`); Devin runs hooks through Git Bash, where `\` is an escape, so the path collapsed and every pre-tool call failed with exit 127. Generated hook commands, `rtk-hook` output paths, and the OpenCode RTK plugin now emit forward-slash paths (`C:/Users/...`), which work in Git Bash, cmd, and PowerShell. ([#55](https://github.com/agungprasastia/toksave/issues/55))
+- **`toksave init` no longer duplicates the Devin PreToolUse entry**: re-init now also replaces a pre-existing toksave-managed entry written in Devin's documented flat hook shape (`command` directly on the group), which the merge previously did not recognise, so the broken hook fired twice per tool call. ([#55](https://github.com/agungprasastia/toksave/issues/55))
+- **`toksave doctor` now flags stale backslash hook paths**: the probe previously treated forward-slash hook paths as PowerShell-hostile; with hook commands now forward-slash by design, it instead reports leftover `C:\...` hook commands (which Git Bash mangles) as stale wiring, so `doctor --fix` rewrites them. ([#55](https://github.com/agungprasastia/toksave/issues/55))
+
 ## [1.3.0] - 2026-09-25
 
 ### Added

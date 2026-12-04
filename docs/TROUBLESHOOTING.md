@@ -38,11 +38,11 @@ If TokSave or your AI agents behave unexpectedly after wiring:
 
 ---
 
-### 3. Windows shells: cmd, PowerShell 5.1, PowerShell 7
-- **Supported**: `cmd.exe`, Windows PowerShell 5.1 (`powershell.exe`), and PowerShell 7 (`pwsh`). Git Bash is not required.
-- **Symptom**: a hooked command never runs, or PowerShell errors on `C:/Users/.../toksave.exe` / `C:/Users/.../rtk.exe` (it treats `C:` as Set-Location and `/Users/...` as a switch).
-- **Cause**: older toksave versions wrote forward-slash hook paths for Git Bash. That form is valid in cmd and as MCP argv, but not as the first token of a PowerShell command.
-- **Solution**: `toksave doctor --fix` (or re-run `toksave init`) rewrites hook `command` strings and RTK prefixes to backslash form. MCP `command` fields stay forward-slash on purpose (CreateProcess).
+### 3. Windows shells: Git Bash, cmd, PowerShell 5.1, PowerShell 7
+- **Supported**: Git Bash, `cmd.exe`, Windows PowerShell 5.1 (`powershell.exe`), and PowerShell 7 (`pwsh`). Git Bash is required by Devin, which runs hooks through it.
+- **Symptom**: a hooked command fails with exit 127, or the hook error shows a collapsed path (`C:Users\...` instead of `C:\Users\...`).
+- **Cause**: older toksave versions wrote backslash hook paths. That form is valid in cmd and PowerShell, but Git Bash treats an unquoted `\` as an escape character, so the path collapses before the program ever runs (issue #55).
+- **Solution**: `toksave doctor --fix` (or re-run `toksave init`) rewrites hook `command` strings and RTK prefixes to forward-slash form (`C:/Users/...`), which works in Git Bash, cmd, and PowerShell. MCP `command` fields stay forward-slash on purpose (CreateProcess).
 
 ---
 
