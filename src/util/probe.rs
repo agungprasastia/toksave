@@ -57,10 +57,11 @@ pub fn is_managed_hook(fields: &[&str]) -> bool {
 /// (`C:Users...`) and the hook fails with exit 127 (issue #55). Hook strings
 /// must use forward slashes. Only applies to managed hook strings (`managed`);
 /// MCP argv is CreateProcess and is exempt.
+///
+/// Pure string check, deliberately not `cfg!(windows)`-gated (like the winsh
+/// formatter): the hostility is a property of the string, so Linux CI locks
+/// the contract too instead of the check passing vacuously off Windows.
 pub fn windows_bash_hostile_path(exe: &str) -> bool {
-    if !cfg!(windows) {
-        return false;
-    }
     exe.contains('\\')
 }
 
@@ -356,26 +357,25 @@ mod tests {
     fn probe_command_does_not_flag_forward_slash_managed_hook() {
         // Forward slashes are the intended hook-command form on Windows (Git
         // Bash requires them, issue #55); doctor must not report them as
-        // broken. A nonexistent path is still reported, just not for its
-        // slashes.
+        // broken. The path does not exist, so the probe must reach the
+        // binary-not-found check — proving the slash check ran and passed
+        // rather than the test passing vacuously.
         let issue = probe_command(
             r"C:/tools/toksave.exe",
             &["rtk-hook".to_string(), "claude".to_string()],
             true,
         );
-        assert!(
-            issue
-                .as_deref()
-                .is_none_or(|i| !i.contains("forward-slash")),
-            "forward-slash hook path must not be flagged: {issue:?}"
+        assert_eq!(
+            issue.as_deref(),
+            Some("binary not found: C:/tools/toksave.exe"),
+            "forward-slash hook path must not be flagged as bash-hostile: {issue:?}"
         );
     }
 
     #[test]
-    fn probe_command_flags_backslash_managed_hook_on_windows() {
-        if !cfg!(windows) {
-            return;
-        }
+    fn probe_command_flags_backslash_managed_hook() {
+        // Runs on every OS: windows_bash_hostile_path is a pure string check,
+        // so Linux CI locks this contract too.
         let issue = probe_command(
             r"C:\tools\toksave.exe",
             &["rtk-hook".to_string(), "claude".to_string()],

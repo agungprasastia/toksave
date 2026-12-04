@@ -34,12 +34,17 @@ mod windows_shells {
     #[test]
     fn cmd_powershell5_and_pwsh_run_forward_slash_token() {
         let Some(dir) = writable_no_space_dir() else {
-            eprintln!("skip: no writable directory without spaces");
-            return;
+            panic!(
+                "no writable directory without spaces (tried C:\\Windows\\Temp, C:\\Temp); \
+                 cannot prove the .exe token runs"
+            );
         };
-        let script = dir.join("toksave-winsh-echo.cmd");
-        fs::write(&script, "@echo off\r\necho TOKSAVE_WINSH_OK %*\r\n").unwrap();
-        let token = toksave::util::winsh::shell_exe_token(&script);
+        // Prove the real .exe token, not a .cmd shim: copy this test binary
+        // and run it with `--list` (libtest prints test names and exits 0).
+        let exe = dir.join("toksave-winsh-echo.exe");
+        fs::copy(std::env::current_exe().expect("current test exe"), &exe)
+            .expect("copy test binary");
+        let token = toksave::util::winsh::shell_exe_token(&exe);
         assert!(
             token.contains('/'),
             "hook tokens use forward slashes: Git Bash (Devin's hook runner) treats backslashes as escapes (issue #55): {token}"
@@ -53,12 +58,12 @@ mod windows_shells {
             "unquoted forward-slash form is the token cmd + PS5 + pwsh + bash all run: {token}"
         );
 
-        let line = format!("{token} hello");
+        let line = format!("{token} --list");
 
         let (ok, stdout, stderr) = run_line("cmd.exe", &["/C", &line]);
         assert!(ok, "cmd.exe failed: {stderr}");
         assert!(
-            stdout.contains("TOKSAVE_WINSH_OK"),
+            stdout.contains("cmd_powershell5_and_pwsh_run_forward_slash_token"),
             "cmd.exe stdout: {stdout}"
         );
 
@@ -68,7 +73,7 @@ mod windows_shells {
         );
         assert!(ok, "powershell.exe (5.1) failed: {stderr} stdout={stdout}");
         assert!(
-            stdout.contains("TOKSAVE_WINSH_OK"),
+            stdout.contains("cmd_powershell5_and_pwsh_run_forward_slash_token"),
             "powershell.exe stdout: {stdout}"
         );
 
@@ -80,10 +85,13 @@ mod windows_shells {
             eprintln!("skip: pwsh (PowerShell 7) is not installed");
         } else {
             assert!(ok, "pwsh failed: {stderr} stdout={stdout}");
-            assert!(stdout.contains("TOKSAVE_WINSH_OK"), "pwsh stdout: {stdout}");
+            assert!(
+                stdout.contains("cmd_powershell5_and_pwsh_run_forward_slash_token"),
+                "pwsh stdout: {stdout}"
+            );
         }
 
-        let _ = fs::remove_file(&script);
+        let _ = fs::remove_file(&exe);
     }
 }
 

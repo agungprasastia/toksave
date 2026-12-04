@@ -186,8 +186,9 @@ pub fn has_key(obj: &serde_json::Value, key: &str) -> bool {
 
 /// Merge a toksave-managed hook entry into a flat `PreToolUse` array at the
 /// top level of a JSON hook config (warp/droid/devin/antigravity shape).
-/// Drops existing toksave-managed entries (matched by `matched_by` substring on
-/// `hooks[0].command`) and keeps user entries untouched, appending the new one.
+/// Drops existing toksave-managed entries (matched by `is_managed_hook`:
+/// `managed_marker` substring on the flat group `command` or on any
+/// `hooks[].command`) and keeps user entries untouched, appending the new one.
 pub fn merge_pretool_use(
     cfg: &mut serde_json::Value,
     entry: serde_json::Value,
@@ -198,7 +199,8 @@ pub fn merge_pretool_use(
 
 /// Merge a toksave-managed hook entry into a specified hook array (`PreToolUse`,
 /// `PermissionRequest`, etc.) in a JSON hook config. Drops existing entries
-/// containing `managed_marker` in `hooks[].command` and keeps user entries.
+/// whose flat group `command` or any `hooks[].command` contains
+/// `managed_marker` (see `is_managed_hook`) and keeps user entries.
 pub fn merge_hook_group(
     parent: &mut serde_json::Value,
     key: &str,

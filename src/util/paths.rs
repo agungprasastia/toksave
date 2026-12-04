@@ -579,8 +579,10 @@ pub fn toksave_shell_abs() -> String {
         .unwrap_or_else(|_| "toksave".to_string())
 }
 
-/// Hook `command` string that runs in Git Bash, cmd, Windows PowerShell 5.1,
-/// and pwsh 7. `rest` is the toksave subcommand, e.g. `rtk-hook claude`.
+/// Hook `command` string that runs (unquoted) in Git Bash, cmd, Windows
+/// PowerShell 5.1, and pwsh 7; see `winsh` for the spaced-path limitation
+/// (double-quoted token when no 8.3 short name exists). `rest` is the
+/// toksave subcommand, e.g. `rtk-hook claude`.
 pub fn toksave_hook_command(rest: &str) -> String {
     format!("{} {rest}", toksave_shell_abs())
 }

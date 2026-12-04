@@ -42,7 +42,7 @@ If TokSave or your AI agents behave unexpectedly after wiring:
 - **Supported**: Git Bash, `cmd.exe`, Windows PowerShell 5.1 (`powershell.exe`), and PowerShell 7 (`pwsh`). Git Bash is required by Devin, which runs hooks through it.
 - **Symptom**: a hooked command fails with exit 127, or the hook error shows a collapsed path (`C:Users\...` instead of `C:\Users\...`).
 - **Cause**: older toksave versions wrote backslash hook paths. That form is valid in cmd and PowerShell, but Git Bash treats an unquoted `\` as an escape character, so the path collapses before the program ever runs (issue #55).
-- **Solution**: `toksave doctor --fix` (or re-run `toksave init`) rewrites hook `command` strings and RTK prefixes to forward-slash form (`C:/Users/...`), which works in Git Bash, cmd, and PowerShell. MCP `command` fields stay forward-slash on purpose (CreateProcess).
+- **Solution**: `toksave doctor --fix` (or re-run `toksave init`) rewrites hook `command` strings and RTK prefixes to forward-slash form (`C:/Users/...`), which works unquoted in Git Bash, cmd, and PowerShell. MCP `command` fields stay forward-slash on purpose (CreateProcess). Known limitation: a path with spaces and no 8.3 short name is double-quoted instead, which PowerShell 5.1 cannot run without `&`.
 
 ---
 

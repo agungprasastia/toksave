@@ -5,7 +5,16 @@
 //! execute hooks through bash, where an unquoted `\` is an escape character,
 //! so `C:\Users\...\toksave.exe` collapses to `C:Users...` and fails with
 //! exit 127 (issue #55). Forward slashes are therefore used for every token:
-//! they work in Git Bash, cmd.exe, Windows PowerShell 5.1, and PowerShell 7.
+//! an unquoted forward-slash token works in Git Bash, cmd.exe, Windows
+//! PowerShell 5.1, and PowerShell 7.
+//!
+//! Known limitation: when the path contains spaces and no 8.3 short name is
+//! available, the token is double-quoted, which cmd and Git Bash run but
+//! Windows PowerShell 5.1 does not (it needs `&` before a quoted program
+//! path). That only bites installs under a path with spaces — e.g. a username
+//! like `Jon Marien` — on machines with 8.3 short names disabled; the common
+//! install path `%LOCALAPPDATA%\Programs\toksave` has no spaces, so its
+//! token stays unquoted.
 //!
 //! MCP `command` fields are CreateProcess argv (see `toksave_abs()`). This
 //! module is for *shell strings* only.
@@ -138,6 +147,18 @@ mod tests {
         let t = format_windows_shell_exe(r"C:\Users\Jon Marien\rtk.exe");
         assert_eq!(t, r#""C:/Users/Jon Marien/rtk.exe""#);
         assert!(!t.starts_with('&'));
+    }
+
+    #[test]
+    fn windows_token_with_spaces_known_limitation_powershell51() {
+        // Locks the documented limitation: with spaces and no 8.3 short name
+        // the token is double-quoted, which cmd and Git Bash run but Windows
+        // PowerShell 5.1 does not (it needs `&` before a quoted program
+        // path). Only installs under a spaced path on 8.3-disabled machines
+        // are affected; the common %LOCALAPPDATA%\Programs\toksave path has
+        // no spaces and stays unquoted.
+        let t = format_windows_shell_exe(r"C:\Users\Jon Marien\rtk.exe");
+        assert_eq!(t, r#""C:/Users/Jon Marien/rtk.exe""#);
     }
 
     #[test]
