@@ -475,7 +475,13 @@ args = ["runmcp", "codegraph", "serve", "--mcp"]
     #[test]
     fn live_hook_fails_on_bad_exit() {
         let exe = std::env::current_exe().expect("test binary");
-        let exe = exe.to_string_lossy().into_owned();
+        // Forward-slash form on Windows: probe_command flags backslash hook
+        // strings as Git Bash-hostile before reaching live_hook, and
+        // current_exe() uses native backslashes — so pass the slash form
+        // (CreateProcess accepts it) to actually exercise the live exit.
+        // This mirrors what #28 did in reverse, when the hostile check
+        // flagged forward slashes instead.
+        let exe = exe.to_string_lossy().replace('\\', "/");
         let issue = probe_command(exe.as_str(), &["--badflag".to_string()], true)
             .expect("bad exit must be reported");
         assert!(issue.contains("hook not runnable"), "got: {issue}");
