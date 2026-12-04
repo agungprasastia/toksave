@@ -550,10 +550,12 @@ pub fn write_file(p: &Path, content: &str) -> Result<()> {
 /// Absolute toksave path for MCP `command` fields (CreateProcess argv).
 ///
 /// On Windows this uses forward slashes. Win32 `CreateProcess` accepts them,
-/// and they are also valid in Git Bash. Do **not** use this as the first token
-/// of a shell command string — Windows PowerShell 5.1 parses `C:/...` as the
-/// `C:` drive alias plus a `/...` switch. Hook strings use
-/// [`toksave_hook_command`].
+/// and they are also valid in Git Bash. Hook `command` strings go through
+/// [`toksave_hook_command`] instead, which applies the same forward-slash
+/// conversion plus the shell-token quoting rules in [`crate::util::winsh`]
+/// (unquoted when possible, 8.3 short name or double quotes for spaces) —
+/// backslashes must never reach a hook string, because agents such as Devin
+/// run hooks through Git Bash, where `\` is an escape (issue #55).
 pub fn toksave_abs() -> String {
     std::env::current_exe()
         .map(|p| {
@@ -567,15 +569,20 @@ pub fn toksave_abs() -> String {
         .unwrap_or_else(|_| "toksave".to_string())
 }
 
-/// Absolute toksave path as a cmd.exe / Windows PowerShell 5.1 / pwsh 7 token.
+/// Absolute toksave path as a shell token: forward slashes on Windows so the
+/// command survives Git Bash (Devin runs hooks through bash, where an
+/// unquoted `\` is an escape and collapses the path — issue #55), cmd.exe,
+/// and PowerShell.
 pub fn toksave_shell_abs() -> String {
     std::env::current_exe()
         .map(|p| crate::util::winsh::shell_exe_token(&p))
         .unwrap_or_else(|_| "toksave".to_string())
 }
 
-/// Hook `command` string that runs in cmd, Windows PowerShell 5.1, and pwsh 7.
-/// `rest` is the toksave subcommand, e.g. `rtk-hook claude`.
+/// Hook `command` string that runs (unquoted) in Git Bash, cmd, Windows
+/// PowerShell 5.1, and pwsh 7; see `winsh` for the spaced-path limitation
+/// (double-quoted token when no 8.3 short name exists). `rest` is the
+/// toksave subcommand, e.g. `rtk-hook claude`.
 pub fn toksave_hook_command(rest: &str) -> String {
     format!("{} {rest}", toksave_shell_abs())
 }
