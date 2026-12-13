@@ -100,7 +100,7 @@ impl Agent for DroidAgent {
                 let servers = get_or_create_object(&mut cfg, "mcpServers");
                 servers["context-mode"] = serde_json::json!({
                     "command": toksave_abs(),
-                    "args": ["runmcp", "--agent", "droid", "context-mode"]
+                    "args": ["runmcp", "--agent", "droid", "context-mode", "server", "--agent", "droid"]
                 });
                 write_json_file(&p.mcp_config, &cfg)?;
                 write_owner("droid", "context-mode")?;
@@ -198,6 +198,9 @@ impl Agent for DroidAgent {
                     crate::registry::AgentId::Droid,
                     ToolId::ContextMode,
                 )
+                // Native v2 wiring (#56): `context-mode server ...` written
+                // without toksave's proxy.
+                || crate::util::mcp::json_context_mode_native_healthy(c, "mcpServers")
             })),
             ToolId::Caveman => Some(has_owner("droid", "caveman")),
             ToolId::Rtk => {

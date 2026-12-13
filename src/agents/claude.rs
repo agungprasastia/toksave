@@ -68,7 +68,18 @@ impl Agent for ClaudeAgent {
             }
             ToolId::ContextMode => {
                 if !opts.dry_run {
-                    wire_mcp("context-mode", vec!["runmcp", "context-mode"])?;
+                    wire_mcp(
+                        "context-mode",
+                        vec![
+                            "runmcp",
+                            "--agent",
+                            "claude",
+                            "context-mode",
+                            "server",
+                            "--agent",
+                            "claude",
+                        ],
+                    )?;
                     crate::util::unified_block::write_owner("claude", "context-mode")?;
                 }
                 Ok(true)
@@ -141,7 +152,7 @@ impl Agent for ClaudeAgent {
         match tool {
             ToolId::Rtk => Some(has_rtk_hook()),
             ToolId::Codegraph => Some(mcp_healthy(ToolId::Codegraph)),
-            ToolId::ContextMode => Some(mcp_healthy(ToolId::ContextMode)),
+            ToolId::ContextMode => Some(mcp_healthy(ToolId::ContextMode) || context_mode_native()),
             ToolId::Caveman => Some(crate::util::unified_block::has_owner("claude", "caveman")),
             ToolId::Ponytail => Some(crate::util::unified_block::has_owner("claude", "ponytail")),
             ToolId::Principles => Some(crate::util::unified_block::has_owner(
@@ -432,4 +443,40 @@ fn mcp_healthy(tool: ToolId) -> bool {
         return false;
     };
     crate::util::mcp::json_tool_healthy(&cfg, "mcpServers", crate::registry::AgentId::Claude, tool)
+}
+
+/// Native context-mode v2 wiring counts as wired (#56): either the Claude
+/// plugin (`context-mode@context-mode`, recorded in `enabledPlugins`) or a
+/// `context-mode server ...` entry in `~/.claude.json` that context-mode's
+/// own setup (or the user) wrote. Either way the agent already gets
+/// context-mode's MCP tools without toksave's runmcp proxy, so doctor must
+/// not flag it `missing: Context-Mode`.
+///
+/// Mere presence on disk does NOT count: `~/.claude/plugins/
+/// installed_plugins.json` and `plugins/cache/` only prove the plugin was
+/// fetched, not that Claude loads it — only `enabledPlugins` proves that.
+/// Counting cache-only presence as wired made doctor report "all tools
+/// wired" while Claude never loaded the plugin, so an installed-but-
+/// disabled plugin is reported missing (and `doctor --fix` rewires it
+/// through the runmcp MCP entry instead).
+fn context_mode_native() -> bool {
+    let p = claude_paths();
+    if let Some(cfg) = read_json_file(&p.global_json).ok().flatten()
+        && crate::util::mcp::json_context_mode_native_healthy(&cfg, "mcpServers")
+    {
+        return true;
+    }
+    // Declared in user settings: `enabledPlugins: ["context-mode@context-mode"]`.
+    if let Some(settings) = read_json_file(&p.settings).ok().flatten()
+        && settings
+            .get("enabledPlugins")
+            .and_then(|v| v.as_array())
+            .is_some_and(|arr| {
+                arr.iter()
+                    .any(|v| v.as_str().is_some_and(|s| s == "context-mode@context-mode"))
+            })
+    {
+        return true;
+    }
+    false
 }
