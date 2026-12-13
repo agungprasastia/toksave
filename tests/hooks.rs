@@ -194,11 +194,15 @@ fn rtk_hook_uses_absolute_path_when_rtk_locally_installed() {
     let cmd = v["hookSpecificOutput"]["updatedInput"]["command"]
         .as_str()
         .unwrap();
-    // cmd.exe, Windows PowerShell 5.1, and pwsh 7 need backslashes as the first
-    // token (`C:/...` makes PowerShell treat `C:` as Set-Location). Git Bash is
-    // not required; MCP argv still uses forward slashes via toksave_abs().
+    // The rewritten command is returned to the agent, which may run it through
+    // Git Bash: forward slashes only, since bash treats backslashes as escapes
+    // (issue #55). MCP argv still uses forward slashes via toksave_abs().
     let expected_prefix = toksave::util::winsh::shell_exe_token(&rtk_path);
     assert_eq!(cmd, format!("{expected_prefix} git status"));
+    assert!(
+        !cmd.contains('\\'),
+        "rtk-hook output must not embed backslash paths: {cmd}"
+    );
 }
 
 #[test]
