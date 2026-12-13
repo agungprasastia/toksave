@@ -329,6 +329,158 @@ async fn test_devin_rtk_wires_under_config_devin_with_exec_matcher() {
     assert_eq!(verify_tool(AgentId::Devin, ToolId::Rtk), Some(false));
 }
 
+/// Re-init must not duplicate the Devin PreToolUse entry (issue #55): wiring
+/// RTK for Devin twice leaves exactly one entry with the `rtk-hook devin`
+/// marker, and a pre-existing entry written with the old unquoted backslash
+/// command is replaced, not kept alongside the new one.
+#[tokio::test]
+async fn test_devin_rtk_rewire_dedupes_pretool_use() {
+    let _env = common::setup();
+    let p = devin_paths();
+
+    wire_tool(AgentId::Devin, ToolId::Rtk, &RunOpts::default())
+        .await
+        .unwrap();
+    wire_tool(AgentId::Devin, ToolId::Rtk, &RunOpts::default())
+        .await
+        .unwrap();
+
+    let cfg = read_json_file(&p.config).unwrap().unwrap();
+    let arr = cfg["hooks"]["PreToolUse"].as_array().expect("PreToolUse");
+    let ours: Vec<_> = arr
+        .iter()
+        .filter(|g| {
+            g.get("hooks")
+                .and_then(|h| h.as_array())
+                .is_some_and(|hooks| {
+                    hooks.iter().any(|h| {
+                        h.get("command")
+                            .and_then(|c| c.as_str())
+                            .is_some_and(|c| c.contains("rtk-hook devin"))
+                    })
+                })
+        })
+        .collect();
+    assert_eq!(
+        ours.len(),
+        1,
+        "re-init must leave exactly one Devin RTK hook entry, got {}: {arr:?}",
+        ours.len()
+    );
+
+    unwire_tool(AgentId::Devin, ToolId::Rtk, &RunOpts::default())
+        .await
+        .unwrap();
+    assert_eq!(verify_tool(AgentId::Devin, ToolId::Rtk), Some(false));
+}
+
+/// A stale Devin entry with the pre-fix unquoted backslash command (what
+/// toksave 1.3.0 wrote) is replaced on re-init instead of duplicated.
+#[tokio::test]
+async fn test_devin_rtk_rewire_replaces_backslash_entry() {
+    let _env = common::setup();
+    let p = devin_paths();
+
+    std::fs::create_dir_all(p.config.parent().unwrap()).unwrap();
+    write_file(
+        &p.config,
+        r#"{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "exec",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "C:\\Users\\jon\\AppData\\Local\\Programs\\toksave\\toksave.exe rtk-hook devin",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    wire_tool(AgentId::Devin, ToolId::Rtk, &RunOpts::default())
+        .await
+        .unwrap();
+
+    let cfg = read_json_file(&p.config).unwrap().unwrap();
+    let arr = cfg["hooks"]["PreToolUse"].as_array().expect("PreToolUse");
+    assert_eq!(
+        arr.len(),
+        1,
+        "stale backslash entry must be replaced, not duplicated: {arr:?}"
+    );
+    let cmd = arr[0]["hooks"][0]["command"].as_str().unwrap();
+    assert!(
+        !cmd.contains('\\'),
+        "rewritten hook command must not contain backslashes (Git Bash treats them as escapes): {cmd}"
+    );
+    assert!(
+        cmd.contains("rtk-hook devin"),
+        "rewritten hook command must still invoke rtk-hook devin: {cmd}"
+    );
+
+    unwire_tool(AgentId::Devin, ToolId::Rtk, &RunOpts::default())
+        .await
+        .unwrap();
+    assert_eq!(verify_tool(AgentId::Devin, ToolId::Rtk), Some(false));
+}
+
+/// A stale Devin entry in Devin's documented flat hook shape (`command` on the
+/// group, no nested `hooks` array) is replaced on re-init instead of kept
+/// alongside a second nested entry (issue #55: the failure then fires twice).
+#[tokio::test]
+async fn test_devin_rtk_rewire_replaces_flat_entry() {
+    let _env = common::setup();
+    let p = devin_paths();
+
+    std::fs::create_dir_all(p.config.parent().unwrap()).unwrap();
+    write_file(
+        &p.config,
+        r#"{
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "exec",
+        "type": "command",
+        "command": "C:\\Users\\jon\\AppData\\Local\\Programs\\toksave\\toksave.exe rtk-hook devin",
+        "timeout": 10
+      }
+    ]
+  }
+}
+"#,
+    )
+    .unwrap();
+
+    wire_tool(AgentId::Devin, ToolId::Rtk, &RunOpts::default())
+        .await
+        .unwrap();
+
+    let cfg = read_json_file(&p.config).unwrap().unwrap();
+    let arr = cfg["hooks"]["PreToolUse"].as_array().expect("PreToolUse");
+    assert_eq!(
+        arr.len(),
+        1,
+        "flat stale entry must be replaced, not duplicated: {arr:?}"
+    );
+    let cmd = arr[0]["hooks"][0]["command"].as_str().unwrap();
+    assert!(
+        !cmd.contains('\\'),
+        "rewritten hook command must not contain backslashes: {cmd}"
+    );
+
+    unwire_tool(AgentId::Devin, ToolId::Rtk, &RunOpts::default())
+        .await
+        .unwrap();
+    assert_eq!(verify_tool(AgentId::Devin, ToolId::Rtk), Some(false));
+}
+
 #[tokio::test]
 async fn test_opencode_paths_prefers_opencode_json() {
     let _env = common::setup();
@@ -379,6 +531,11 @@ async fn test_opencode_v2_rtk_and_codegraph_wire_verify() {
     assert!(rtk_content.contains("shell"));
     assert!(rtk_content.contains(r#"^(rtk|rtk\.exe)(\s|$)"#));
     assert!(!rtk_content.contains(r#"\\s"#));
+    // The generated hook rewrites shell commands, which may run through Git
+    // Bash on Windows: the win32 path must use forward slashes, not
+    // backslashes (issue #55).
+    assert!(rtk_content.contains(r#"localPath.replace(/\\/g, "/")"#));
+    assert!(!rtk_content.contains(r#"localPath.replace(/\//g, "\\")"#));
 
     wire_tool(AgentId::Opencode, ToolId::Codegraph, &opts)
         .await

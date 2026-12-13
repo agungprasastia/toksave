@@ -186,8 +186,9 @@ pub fn has_key(obj: &serde_json::Value, key: &str) -> bool {
 
 /// Merge a toksave-managed hook entry into a flat `PreToolUse` array at the
 /// top level of a JSON hook config (warp/droid/devin/antigravity shape).
-/// Drops existing toksave-managed entries (matched by `matched_by` substring on
-/// `hooks[0].command`) and keeps user entries untouched, appending the new one.
+/// Drops existing toksave-managed entries (matched by `is_managed_hook`:
+/// `managed_marker` substring on the flat group `command` or on any
+/// `hooks[].command`) and keeps user entries untouched, appending the new one.
 pub fn merge_pretool_use(
     cfg: &mut serde_json::Value,
     entry: serde_json::Value,
@@ -198,7 +199,8 @@ pub fn merge_pretool_use(
 
 /// Merge a toksave-managed hook entry into a specified hook array (`PreToolUse`,
 /// `PermissionRequest`, etc.) in a JSON hook config. Drops existing entries
-/// containing `managed_marker` in `hooks[].command` and keeps user entries.
+/// whose flat group `command` or any `hooks[].command` contains
+/// `managed_marker` (see `is_managed_hook`) and keeps user entries.
 pub fn merge_hook_group(
     parent: &mut serde_json::Value,
     key: &str,
@@ -218,7 +220,19 @@ pub fn merge_hook_group(
 }
 
 /// True when `entry` is a hook group whose inner `hooks[].command` contains `managed_marker`.
+/// Also matches Devin's documented flat hook shape, where the command sits
+/// directly on the group (`{ "matcher": "exec", "type": "command", "command":
+/// "..." }`, docs.devin.ai/cli/extensibility/hooks/overview) with no nested
+/// `hooks` array: without this, re-init would append a second PreToolUse
+/// entry instead of replacing a flat toksave-managed one (issue #55).
 fn is_managed_hook(entry: &serde_json::Value, managed_marker: &str) -> bool {
+    if entry
+        .get("command")
+        .and_then(|c| c.as_str())
+        .is_some_and(|c| c.contains(managed_marker))
+    {
+        return true;
+    }
     entry
         .get("hooks")
         .and_then(|h| h.as_array())
@@ -286,6 +300,32 @@ mod pretool_tests {
         assert_eq!(
             arr[1]["hooks"][0]["command"].as_str().unwrap(),
             "/toksave rtk-hook warp v2"
+        );
+    }
+
+    #[test]
+    fn merge_pretool_use_replaces_flat_devin_shaped_entry() {
+        // Devin's documented hook shape is flat (`command` on the group, no
+        // nested `hooks` array). A stale flat toksave-managed entry must be
+        // replaced on re-init, not kept alongside the new one (issue #55).
+        let mut cfg = json!({
+            "PreToolUse": [
+                { "matcher": "exec", "type": "command", "command": "C:\\Users\\jon\\toksave.exe rtk-hook devin", "timeout": 10 },
+                { "matcher": "exec", "type": "command", "command": "echo user", "timeout": 10 }
+            ]
+        });
+        let entry = json!({
+            "matcher": "exec",
+            "hooks": [{ "type": "command", "command": "C:/Users/jon/toksave.exe rtk-hook devin", "timeout": 10 }]
+        });
+        merge_pretool_use(&mut cfg, entry, "rtk-hook devin");
+        let arr = cfg["PreToolUse"].as_array().unwrap();
+        assert_eq!(arr.len(), 2, "{arr:?}");
+        // The flat user entry survives untouched; the flat toksave entry is gone.
+        assert_eq!(arr[0]["command"].as_str().unwrap(), "echo user");
+        assert_eq!(
+            arr[1]["hooks"][0]["command"].as_str().unwrap(),
+            "C:/Users/jon/toksave.exe rtk-hook devin"
         );
     }
 
