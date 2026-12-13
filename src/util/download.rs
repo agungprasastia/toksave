@@ -237,7 +237,10 @@ pub async fn download_zip(url: &str, dest_dir: &Path, opts: &DownloadOptions) ->
         let mut entry = archive
             .by_index(i)
             .map_err(|e| ToksaveError::network("zip", &e.to_string(), url, None))?;
-        let path = entry.name().to_string();
+        let path = entry
+            .name()
+            .map_err(|e| ToksaveError::network("zip", &e.to_string(), url, None))?
+            .into_owned();
         if !is_safe_archive_path(&path, dest_dir) {
             return Err(ToksaveError::download(
                 "zip",
